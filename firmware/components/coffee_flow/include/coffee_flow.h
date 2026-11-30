@@ -30,6 +30,7 @@ typedef struct {
     // Second scale (Lefu CK811). With both scales connected before the pour the brew
     // needs no empty server: water and beverage come from the two scales (duo.h).
     bool aux_ready,aux_valid;int32_t aux_cg;unsigned aux_epoch;
+    int64_t live_us,aux_us; // Last real weight in each active connection.
     bool dual;
     // Probe availability is observed, not inferred from scale traffic. A physical
     // Auto Ready event selects fallback only after missing readings, never mid-brew.
@@ -51,8 +52,8 @@ void cw_scale_link(cw_flow_t *s,bool connected,unsigned epoch);
 void cw_rs_link(cw_flow_t *s,bool connected);
 void cw_choose(cw_flow_t *s,unsigned brewer);
 void cw_scale_message(cw_flow_t *s,unsigned epoch,const bookoo_message_t *m,int64_t us);
-// Bed-probe reading (10 Hz). While Ready, a temperature rise plus a weight rise
-// starts the brew; the zero is the last stable weight before the pour.
+// Bed-probe reading (10 Hz). A readable probe confirms the pour with a
+// temperature rise. Two scales can also identify a pour without a bed reading.
 void cw_probe_message(cw_flow_t *s,bool valid,float celsius,int64_t us);
 void cw_rs_message(cw_flow_t *s,const rs_event_t *e,int64_t us);
 // Reset is dispatch only; write completion is transport status, never a tare ACK.

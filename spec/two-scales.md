@@ -31,7 +31,8 @@ The stored dose always comes from the BOOKOO, so a CK811 alone shows `Connect BO
 
 | Step | Rule |
 | --- | --- |
-| Start | Bed probe 3.0 °C above its 3 s median and, within 1.5 s, either scale 0.5 g above its own zero. Each scale's zero is its latest plateau (≥1 s within 0.2 g) in the 5 s before the trigger; brew time starts at the first 0.3 g rise |
+| Start with a bed reading | Bed probe 3.0 °C above its 3 s median and, within 1.5 s, either scale 0.5 g above its own zero. Each scale's zero is its latest plateau (≥1 s within 0.2 g) in the 5 s before the trigger. Brew time starts at the first 0.3 g rise |
+| Start without a bed reading | If the probe has never reported a valid temperature or its last valid reading is at least 2 s old, both scales must have stable zeros. An actual weight rising at least 0.3 g above its zero, then another 0.3 g or more on the same scale within 1.5 s, starts the timer at the first rise. The cup can stay still throughout a closed-valve pour |
 | Roles | The scale that rose is the total scale. Its gain is never smaller than the cup scale's in a stacked stand, so a cup-scale gain 2 g larger for 2 s swaps the roles |
 | Values | Water = total gain, beverage = cup gain, in the dripper = water − beverage. Out flow = beverage change over the last 2 s. For Switch and AeroPress the drain start (valve open, press) is the first sample 0.3 g up in the first 2 s window reaching 1 g/s |
 | End | Only a total-scale drop ≥30 g, confirmed at a lower plateau for 1 s within 0.2 g, ends the brew. The timestamp is the first observed drop, not the confirmation or last old plateau. Confirmation requires a cup reading after the fall. If beverage also falls ≥5 g relative to its pre-lift reading, the candidate is latched as server handling until total mass recovers; returning the server cup-first cannot end the brew. Quiet, steeping and slow dripping never end it |

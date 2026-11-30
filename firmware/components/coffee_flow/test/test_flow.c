@@ -61,6 +61,64 @@ static void dtick(cw_flow_t *f,int32_t cup,int32_t total,float celsius) {
 }
 static void dticks(cw_flow_t *f,int32_t cup,int32_t total,float celsius,unsigned n) {for(unsigned i=0;i<n;i++)dtick(f,cup,total,celsius);}
 static void dose(cw_flow_t *f) {bookoo_message_t m={.kind=BOOKOO_DOSE,.dose_cg=1500};cw_scale_message(f,7,&m,us+1);}
+// With the valve closed, only the scale under the stand gains weight.
+static void dual_without_probe(unsigned total) {
+    cw_flow_t f;
+    cw_init(&f);
+    cw_scale_link(&f,true,7);
+    cw_aux_link(&f,true,9);
+    cw_choose(&f,CW_SWITCH);
+    initialize_mode(&f,0);
+    dose(&f);
+    assert(f.stage==CW_READY&&f.dual&&f.scale.dose_cg==1500);
+
+    dticks(&f,40000,250000,NAN,30);
+    // A single bump, duplicates and time passing must leave Ready armed.
+    dticks(&f,40000,250100,NAN,8);
+    dticks(&f,40000,250000,NAN,20);
+    assert(f.stage==CW_READY&&!f.interrupted);
+
+    int64_t onset=us+100000+(total==1?50000:0);
+    for(int i=1;i<=8;i++)
+        dtick(&f,40000+(total==0?100*i:0),250000+(total==1?100*i:0),NAN);
+    assert(f.stage==CW_BREW&&f.duo.total==total&&!f.interrupted);
+    assert(f.onset_us==onset&&f.brew_dose_cg==1500&&!f.bookoo_auto);
+    assert(cw_brew_water(&f)==800&&f.duo.out_cg==0);
+}
+static void dual_change_only_scales(void) {
+    cw_flow_t f;
+    cw_init(&f);cw_aux_link(&f,true,9);
+    cw_aux_weight(&f,9,40000,us); // The stationary cup reports once, before setup.
+    cw_scale_link(&f,true,7);cw_choose(&f,CW_SWITCH);
+    initialize_mode(&f,2);dose(&f);
+    weight(&f,250000,7);
+    us+=3000000; // Both readings hold. No probe callbacks or fabricated weights.
+    weight(&f,250030,7);
+    int64_t onset=us;
+    weight(&f,250100,6); // A stale connection cannot confirm the pour.
+    weight(&f,250030,7);
+    assert(f.stage==CW_READY);
+    weight(&f,250060,7);
+    assert(f.stage==CW_BREW&&f.onset_us==onset&&f.duo.total==0);
+    assert(f.duo.zero[0]==250000&&f.duo.zero[1]==40000&&cw_brew_water(&f)==60);
+}
+static void dual_probe_and_zero_guards(void) {
+    cw_flow_t f;
+    cw_init(&f);cw_scale_link(&f,true,7);cw_aux_link(&f,true,9);
+    cw_choose(&f,CW_V60);initialize_mode(&f,0);dose(&f);
+    // A connected second scale with no reading cannot supply a zero.
+    weights(&f,40000,20);
+    for(int i=1;i<=8;i++)weight(&f,40000+100*i,7);
+    assert(f.stage==CW_READY&&!f.interrupted);
+
+    dticks(&f,40000,250000,30.f,30);
+    for(int i=1;i<=6;i++)dtick(&f,40000,250000+100*i,i<=3?30.f:NAN);
+    assert(f.stage==CW_READY&&!f.interrupted); // A brief probe dropout still requires heat.
+    dticks(&f,40000,250000,NAN,25);
+    dtick(&f,40000,250030,NAN);
+    dtick(&f,40000,250060,NAN);
+    assert(f.stage==CW_BREW&&f.duo.total==1&&cw_brew_water(&f)==60);
+}
 // Pour 230 g at 10 g/s onto the stand, steep, then drain 190 g into the server.
 static void dual_brew(cw_flow_t *f) {
     for(int i=1;i<=23;i++)dtick(f,40000,250000+i*1000,i<3?20.f:90.f);
@@ -136,6 +194,10 @@ static void auto_stop(cw_flow_t *f,int32_t water,uint32_t ms) {
 }
 static void auto_scenarios(void) {
     cw_flow_t f;
+    auto_prepare(&f);
+    weights(&f,40000,30);
+    for(int i=1;i<=8;i++)tick(&f,40000+100*i,NAN);
+    assert(f.stage==CW_READY&&!f.interrupted&&!f.bookoo_auto);
     // Exact requested lifecycle: physical Ready, water Start, native Stop, lift server, TDS.
     auto_start(&f);assert(f.zero_cg==0&&f.brew_dose_cg==1500);
     bookoo_message_t w={.kind=BOOKOO_WEIGHT,.weight_cg=30000,.elapsed_ms=12000};
@@ -339,6 +401,11 @@ int main(void) {
     brewer=CW_HOOP;brew(&f);cw_back(&f);cw_back(&f);cw_back(&f);cw_back(&f);
     assert(f.stage==CW_BREWER&&f.brewer==CW_HOOP);cw_home(&f);assert(f.brewer==CW_HOOP);
     int dual=dual_scenarios();assert(dual==6);
+    dual_without_probe(0);
+    dual_without_probe(1);
+    dual_change_only_scales();
+    dual_probe_and_zero_guards();
+    puts("Dual-scale weight-only flow scenarios passed");
     auto_scenarios();
     puts("26 full-flow scenarios passed");
 }

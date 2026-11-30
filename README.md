@@ -48,6 +48,8 @@ shared by both.
 With the BOOKOO and a Lefu CK811 both connected, steps 2 and 4 disappear: no empty
 server and no lifting, the watch tells the two scales apart, measures the beverage and
 the drip flow directly and ends the brew only when the dripper is removed.
+With both scales stable and no bed temperature, successive weight increases on
+either scale start the timer, including a pour with the Switch valve closed.
 Slow observed drip-weight steps can make a quiet advisory chirp; they never end the brew. See
 [Two-scale brewing](spec/two-scales.md).
 
