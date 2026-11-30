@@ -12,10 +12,11 @@ void cw_home(cw_flow_t *s) {
     bool connected=s->scale_ready,rs=s->rs_ready;unsigned generation=s->generation+1,brewer=s->brewer;
     bookoo_session_t device=s->scale;
     bool aux=s->aux_ready,aux_valid=s->aux_valid;int32_t aux_cg=s->aux_cg;unsigned aux_epoch=s->aux_epoch;
+    int64_t aux_us=s->aux_us;
     bool observed=s->probe_observed,valid=s->probe_valid;int64_t last_probe=s->probe_last_valid_us,probe_us=s->probe_us;
     cw_init(s);s->generation=generation;s->rs_ready=rs;s->brewer=brewer;
     s->probe_observed=observed;s->probe_valid=valid;s->probe_last_valid_us=last_probe;s->probe_us=probe_us;
-    s->aux_ready=aux;s->aux_valid=aux_valid;s->aux_cg=aux_cg;s->aux_epoch=aux_epoch;
+    s->aux_ready=aux;s->aux_valid=aux_valid;s->aux_cg=aux_cg;s->aux_epoch=aux_epoch;s->aux_us=aux_us;
     if(connected) {s->scale_ready=true;s->scale=device;bookoo_session_begin(&s->scale);s->stage=CW_BREWER;}
 }
 static bool before_pour(cw_stage_t stage) {return stage==CW_EMPTY||stage==CW_PREP||stage==CW_READY;}
@@ -79,7 +80,11 @@ static void go_dual(cw_flow_t *s) {
     s->dual=true;
     // During the scale initialization cw_write_done continues from here.
     if(s->stage==CW_EMPTY&&(s->initial_step||s->write_pending))return;
-    cw_duo_reset(&s->duo);cw_duo_rearm(&s->duo);change(s,CW_PREP);arm(s);
+    cw_duo_reset(&s->duo);
+    // A change-only scale may have reported the stationary server before Ready.
+    if(s->aux_valid)cw_duo_weight(&s->duo,1,s->aux_us,s->aux_cg);
+    if(s->live_valid&&s->live_us)cw_duo_weight(&s->duo,0,s->live_us,s->live_cg);
+    change(s,CW_PREP);arm(s);
 }
 static void dual_result(cw_flow_t *s,int64_t us) {
     const cw_duo_t *d=&s->duo;
@@ -92,11 +97,10 @@ static void dual_result(cw_flow_t *s,int64_t us) {
     change(s,CW_TDS);s->wait_tds_us=us;
 }
 // Every weight from either scale drives the two-scale brew: start, end, late drips, resume.
-static void dual_step(cw_flow_t *s,int64_t us) {
+static void dual_step(cw_flow_t *s,int64_t us,cw_duo_start_t start) {
     if(s->stage==CW_READY) {
-        cw_duo_start_t r=cw_duo_check(&s->duo,us);
-        if(r==CW_DUO_NO_ZERO) {s->interrupted=true;snprintf(s->error,sizeof s->error,"No stable weight before pour");return;}
-        if(r!=CW_DUO_START)return;
+        if(start==CW_DUO_NO_ZERO) {s->interrupted=true;snprintf(s->error,sizeof s->error,"No stable weight before pour");return;}
+        if(start!=CW_DUO_START)return;
         s->zero_cg=0;s->onset_us=s->duo.onset_us;s->brew_dose_cg=s->scale.dose_cg;s->brew_dose_valid=true;
         s->level_valid=false;s->result_valid=false;s->beverage_valid=false;change(s,CW_BREW);return;
     }
@@ -109,9 +113,20 @@ static void dual_step(cw_flow_t *s,int64_t us) {
     int32_t beverage=cw_mass_cg(s->duo.end_out);
     if(beverage>s->beverage_cg)s->beverage_cg=beverage;
 }
+static bool no_recent_probe(const cw_flow_t *s,int64_t us) {
+    return !s->probe_last_valid_us||us-s->probe_last_valid_us>=2000000;
+}
+static void dual_weight(cw_flow_t *s,unsigned scale,int64_t us,int32_t cg) {
+    cw_duo_start_t start=CW_DUO_WAIT;
+    if(s->stage==CW_READY)
+        start=cw_duo_ready_weight(&s->duo,scale,us,cg,no_recent_probe(s,us));
+    else if(s->stage==CW_PREP||s->stage==CW_BREW||s->stage==CW_TDS)
+        cw_duo_weight(&s->duo,scale,us,cg);
+    else return;
+    dual_step(s,us,start);
+}
 bool cw_bookoo_auto_available(const cw_flow_t *s) {
-    bool missing=s->probe_observed&&!s->probe_valid&&
-        (!s->probe_last_valid_us||(s->probe_us>s->probe_last_valid_us&&s->probe_us-s->probe_last_valid_us>=2000000));
+    bool missing=s->probe_observed&&!s->probe_valid&&no_recent_probe(s,s->probe_us);
     return s->stage==CW_READY&&!s->dual&&!s->bookoo_auto&&!s->interrupted&&missing&&s->scale_ready&&
         s->scale_auto_mode&&s->empty_valid&&s->scale.dose_valid&&!s->write_pending&&!s->initial_step&&s->scale.phase==BOOKOO_IDLE;
 }
@@ -133,9 +148,9 @@ void cw_aux_link(cw_flow_t *s,bool connected,unsigned epoch) {
 }
 void cw_aux_weight(cw_flow_t *s,unsigned epoch,int32_t weight_cg,int64_t us) {
     if(!s->aux_ready||epoch!=s->aux_epoch)return;
-    s->aux_cg=cw_mass_cg(weight_cg);s->aux_valid=true;
+    s->aux_cg=cw_mass_cg(weight_cg);s->aux_valid=true;s->aux_us=us;
     if(!s->dual||s->interrupted)return;
-    if(s->stage==CW_PREP||s->stage==CW_READY||s->stage==CW_BREW||s->stage==CW_TDS) {cw_duo_weight(&s->duo,1,us,s->aux_cg);dual_step(s,us);}
+    dual_weight(s,1,us,s->aux_cg);
 }
 static bool watched(cw_stage_t stage) {return stage==CW_PREP||stage==CW_READY||stage==CW_BREW||stage==CW_BEVERAGE;}
 static void pour_step(cw_flow_t *s,int64_t us) {
@@ -223,9 +238,9 @@ void cw_scale_message(cw_flow_t *s,unsigned epoch,const bookoo_message_t *m,int6
         else {s->interrupted=true;snprintf(s->error,sizeof s->error,"Use Ratio mode");}
     }
     if(m->kind!=BOOKOO_WEIGHT)return;
-    s->live_cg=m->weight_cg;s->live_valid=true;
+    s->live_cg=m->weight_cg;s->live_valid=true;s->live_us=us;
     if(s->dual) {
-        if(s->stage==CW_PREP||s->stage==CW_READY||s->stage==CW_BREW||s->stage==CW_TDS) {cw_duo_weight(&s->duo,0,us,s->live_cg);dual_step(s,us);}
+        dual_weight(s,0,us,s->live_cg);
         return;
     }
     if(s->bookoo_auto) {
@@ -259,7 +274,9 @@ void cw_probe_message(cw_flow_t *s,bool valid,float celsius,int64_t us) {
     if(s->probe_valid)s->probe_last_valid_us=us;
     if(s->interrupted||!s->scale_ready||s->bookoo_auto)return;
     if(s->dual&&(s->stage==CW_PREP||s->stage==CW_READY||s->stage==CW_BREW||s->stage==CW_TDS)) {
-        cw_duo_probe(&s->duo,us,valid,celsius);dual_step(s,us);return;
+        cw_duo_probe(&s->duo,us,valid,celsius);
+        dual_step(s,us,s->stage==CW_READY?cw_duo_check(&s->duo,us):CW_DUO_WAIT);
+        return;
     }
     if(s->stage!=CW_PREP&&s->stage!=CW_READY)return;
     cw_pour_probe(&s->pour,us,valid,celsius);
@@ -288,6 +305,9 @@ bool cw_reset_dispatch(cw_flow_t *s,uint8_t packet[6]) {
 void cw_write_done(cw_flow_t *s,bool success) {
     s->write_pending=false;clear_stable(s);
     if(success&&s->initial_step==6)s->initial_step=0;
+    // Initialization and manual Reset both end with a tare. Only a subsequent
+    // BOOKOO weight can supply the zero when the second scale joins.
+    if(success&&!s->initial_step&&s->stage==CW_EMPTY)s->live_us=0;
     if(success&&!s->initial_step&&s->dual&&s->stage==CW_EMPTY&&!s->interrupted)go_dual(s);
     if(!success&&s->initial_step)s->interrupted=true;
     if(!success) {bookoo_session_write_failed(&s->scale);snprintf(s->error,sizeof s->error,"Scale write failed");}

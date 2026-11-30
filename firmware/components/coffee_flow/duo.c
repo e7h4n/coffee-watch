@@ -4,6 +4,7 @@
 void cw_duo_reset(cw_duo_t *d) {memset(d,0,sizeof *d);}
 void cw_duo_rearm(cw_duo_t *d) {
     for(unsigned i=0;i<CW_DUO_SCALES;i++) {cw_pour_rearm(&d->pour[i]);memset(&d->gain[i],0,sizeof d->gain[i]);}
+    memset(d->rise,0,sizeof d->rise);
     d->phase=CW_DUO_ARMED;
 }
 static const cw_duo_sample_t *at(const cw_duo_ring_t *r,unsigned k) {return &r->s[(r->next+CW_DUO_HISTORY-1-k)%CW_DUO_HISTORY];}
@@ -93,24 +94,76 @@ void cw_duo_probe(cw_duo_t *d,int64_t us,bool valid,float celsius) {
     if(d->phase!=CW_DUO_ARMED)return;
     for(unsigned i=0;i<CW_DUO_SCALES;i++)cw_pour_probe(&d->pour[i],us,valid,celsius);
 }
+static cw_duo_start_t start_brew(cw_duo_t *d, unsigned total, const int32_t zero[CW_DUO_SCALES],
+                                 int64_t onset, int64_t now) {
+    memcpy(d->zero, zero, sizeof d->zero);
+    d->total = total;
+    d->onset_us = onset;
+    d->phase = CW_DUO_BREWING;
+    d->swap_since=0;d->out_high=0;d->out_rise_us=onset;d->out_cgps=d->peak_cgps=0;d->open_valid=false;
+    d->level_valid=false;d->settling=false;d->lift_since=0;d->slow_drip_seq=0;d->out_frozen=false;d->resume_since=0;
+    for (unsigned k = 0; k < CW_DUO_SCALES; k++) {
+        memset(&d->gain[k], 0, sizeof d->gain[k]);
+        push(&d->gain[k], now, d->raw[k] - zero[k]);
+    }
+    d->water_cg = d->raw[total] - zero[total];
+    d->out_cg = d->raw[1-total] - zero[1-total];
+    return CW_DUO_START;
+}
 cw_duo_start_t cw_duo_check(cw_duo_t *d,int64_t now) {
     if(d->phase!=CW_DUO_ARMED)return CW_DUO_WAIT;
     for(unsigned i=0;i<CW_DUO_SCALES;i++) {
-        int32_t zero;int64_t onset;
-        cw_pour_result_t r=cw_pour_check(&d->pour[i],now,&zero,&onset);
+        int32_t zero[CW_DUO_SCALES];int64_t onset;
+        cw_pour_result_t r=cw_pour_check(&d->pour[i],now,&zero[i],&onset);
         if(r==CW_POUR_NO_ZERO)return CW_DUO_NO_ZERO;
         if(r!=CW_POUR_START)continue;
         // The other scale's zero is its own plateau before the same trigger.
-        unsigned o=1-i;int32_t other;
-        if(!cw_pour_zero(&d->pour[o],d->pour[i].trigger_us,&other,NULL))return CW_DUO_NO_ZERO;
-        d->zero[i]=zero;d->zero[o]=other;d->total=i;d->onset_us=onset;d->phase=CW_DUO_BREWING;
-        d->swap_since=0;d->out_high=0;d->out_rise_us=onset;d->out_cgps=d->peak_cgps=0;d->open_valid=false;
-        d->level_valid=false;d->settling=false;d->lift_since=0;d->slow_drip_seq=0;d->out_frozen=false;d->resume_since=0;
-        for(unsigned k=0;k<CW_DUO_SCALES;k++) {memset(&d->gain[k],0,sizeof d->gain[k]);push(&d->gain[k],now,d->raw[k]-d->zero[k]);}
-        d->water_cg=d->raw[i]-zero;d->out_cg=d->raw[o]-other;
-        return CW_DUO_START;
+        unsigned o=1-i;
+        if(!cw_pour_zero(&d->pour[o],d->pour[i].trigger_us,&zero[o],NULL))return CW_DUO_NO_ZERO;
+        return start_brew(d,i,zero,onset,now);
     }
     return CW_DUO_WAIT;
+}
+// A connected change-only scale holds its last real reading until the next
+// notification. Take its plateau before ingesting the new, possibly rising value.
+static bool weight_zero(const cw_duo_t *d, unsigned scale, int64_t us, int32_t *zero) {
+    if (!d->raw_valid[scale]) return false;
+    if (us - d->raw_us[scale] >= CW_POUR_PLATEAU_US) {
+        *zero = d->raw[scale];
+        return true;
+    }
+    return cw_pour_zero(&d->pour[scale], us, zero, NULL);
+}
+static bool weight_confirms_pour(cw_duo_t *d, unsigned scale, int64_t us, int32_t cg) {
+    cw_duo_rise_t *rise = &d->rise[scale];
+    if (us - rise->onset_us > CW_POUR_CONFIRM_US ||
+        (int64_t)rise->first_cg - cg > CW_POUR_SPREAD_CG) {
+        rise->onset_us = 0;
+    }
+    if (!d->raw_valid[scale] || cg <= d->raw[scale]) return false;
+    if (rise->onset_us) return (int64_t)cg - rise->first_cg >= CW_POUR_ONSET_CG;
+
+    // Freeze both zeros at the first rise. A closed valve can leave the cup
+    // perfectly still; confirmation must come from another real rising packet.
+    unsigned other = 1 - scale;
+    if (!weight_zero(d, scale, us, &rise->zero[scale])) return false;
+    int64_t previous = (int64_t)d->raw[scale] - rise->zero[scale];
+    if (previous >= -CW_POUR_SPREAD_CG && previous <= CW_POUR_SPREAD_CG &&
+        (int64_t)cg - rise->zero[scale] >= CW_POUR_ONSET_CG &&
+        weight_zero(d, other, us, &rise->zero[other])) {
+        rise->first_cg = cg;
+        rise->onset_us = us;
+    }
+    return false;
+}
+cw_duo_start_t cw_duo_ready_weight(cw_duo_t *d, unsigned scale, int64_t us, int32_t cg, bool probe_missing) {
+    if (scale >= CW_DUO_SCALES || d->phase != CW_DUO_ARMED) return CW_DUO_WAIT;
+    if (d->raw_valid[scale] && us <= d->raw_us[scale]) return CW_DUO_WAIT;
+    bool pouring = probe_missing && weight_confirms_pour(d, scale, us, cg);
+    cw_duo_weight(d, scale, us, cg);
+    cw_duo_start_t result = cw_duo_check(d, us);
+    if (!pouring || result != CW_DUO_WAIT) return result;
+    return start_brew(d, scale, d->rise[scale].zero, d->rise[scale].onset_us, us);
 }
 cw_duo_event_t cw_duo_step(cw_duo_t *d,int64_t now) {
     if(d->phase==CW_DUO_BREWING) {

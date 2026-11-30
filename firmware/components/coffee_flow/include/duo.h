@@ -24,11 +24,13 @@
 #define CW_DUO_SETTLE_CG 20
 typedef struct {int64_t us;int32_t cg;} cw_duo_sample_t;
 typedef struct {cw_duo_sample_t s[CW_DUO_HISTORY];unsigned count,next;} cw_duo_ring_t;
+typedef struct {int64_t onset_us;int32_t first_cg,zero[CW_DUO_SCALES];} cw_duo_rise_t;
 typedef enum {CW_DUO_ARMED,CW_DUO_BREWING,CW_DUO_ENDED} cw_duo_phase_t;
 typedef enum {CW_DUO_WAIT,CW_DUO_START,CW_DUO_NO_ZERO} cw_duo_start_t;
 typedef enum {CW_DUO_NONE,CW_DUO_LIFTED,CW_DUO_RESUMED} cw_duo_event_t;
 typedef struct {
     cw_pour_t pour[CW_DUO_SCALES];
+    cw_duo_rise_t rise[CW_DUO_SCALES];
     int32_t raw[CW_DUO_SCALES];bool raw_valid[CW_DUO_SCALES];int64_t raw_us[CW_DUO_SCALES];
     cw_duo_phase_t phase;
     int32_t zero[CW_DUO_SCALES];int64_t onset_us;
@@ -49,6 +51,9 @@ void cw_duo_rearm(cw_duo_t *d);
 // Product-rounded weight from scale 0 (BOOKOO) or 1 (the second scale). A scale may
 // notify only when its reading changes, so its last value holds until the next one.
 void cw_duo_weight(cw_duo_t *d,unsigned scale,int64_t us,int32_t cg);
+// Feed one real Ready weight. Without a recent bed reading, successive gains on
+// this scale can confirm the pour against both scales' pre-pour plateaus.
+cw_duo_start_t cw_duo_ready_weight(cw_duo_t *d,unsigned scale,int64_t us,int32_t cg,bool probe_missing);
 void cw_duo_probe(cw_duo_t *d,int64_t us,bool valid,float celsius);
 // Armed: the probe trigger plus either scale rising 0.5 g above its own plateau starts
 // the brew; the rising scale is the total scale. NO_ZERO: a scale had no plateau.

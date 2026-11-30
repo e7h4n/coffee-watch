@@ -30,6 +30,8 @@ brewing assembly sits on the scale while pouring.
    weight 0.3g above that zero. A pour without such a plateau is an explicit
    interruption, never a guessed zero. Missing probe readings sit below the
    ~25 °C ADC floor, so a mostly-missing window uses 25 °C as its baseline.
+   With two scales and no recent bed reading, successive gains on either scale
+   can also start the brew under the [two-scale rules](two-scales.md#brewing).
 5. The scale's own display is gross weight now, so the watch shows the brew: added
    water (live weight minus the zero) largest, then the ratio and the live
    bed-probe temperature, a compact temperature curve with the water steps behind
