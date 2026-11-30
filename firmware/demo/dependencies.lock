@@ -1,6 +1,6 @@
 dependencies:
   eh_agent:
-    component_hash: a88d66aa2b9089b3bcb893a6dfc05d72081e854af2dcfd99ae3b1e1085d29be7
+    component_hash: cd1f584227d344cc9ed6fbcae9aee81094e264e9c103695dbbfdfc23e76c2884
     dependencies:
     - name: idf
       version: '>=5.4'
@@ -13,10 +13,10 @@ dependencies:
       - if: idf_version >=6.0
       version: ^1.0.0
     source:
-      git: https://github.com/okou-ai/esphub-firmware.git
-      path: firmware/components/eh_agent
+      git: https://github.com/esphub-ai/esphub-sdk.git
+      path: .
       type: git
-    version: 24b53bea5481f21ae51fa051730893d3772d4ecd
+    version: 94e3d395cd7adfed3ecf75d0dc68c6826ba65bf5
   espressif/cmake_utilities:
     component_hash: afc935d5a93cda71ce3223b817de128d07484439d585e6fe613bde820e17f36a
     dependencies:
@@ -60,6 +60,6 @@ direct_dependencies:
 - espressif/esp_codec_dev
 - espressif/i2c_bus
 - idf
-manifest_hash: 1f37b9fb837873aacbd379e628e48cd493207b94bc4d642b563ee4575627d289
+manifest_hash: 95e6b35644984c9ea7c025c515bf8e4fceb7f5f60a92fb40212f07794fc7718a
 target: esp32s3
 version: 2.0.0
