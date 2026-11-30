@@ -33,7 +33,12 @@ void cw_launcher_net_start(void)
     ESP_LOGI(TAG, "Starting %s", coffee_watch_profile);
     esp_err_t e = eh_agent_start();
     if (e != ESP_OK) {
-        ESP_LOGE(TAG, "eh_agent_start: %s (no network)", esp_err_to_name(e));
+        ESP_LOGE(TAG, "eh_agent_start: %s", esp_err_to_name(e));
+        return;
+    }
+    e = eh_manage_wifi();
+    if (e != ESP_OK) {
+        ESP_LOGE(TAG, "eh_manage_wifi: %s", esp_err_to_name(e));
     }
 }
 #else
