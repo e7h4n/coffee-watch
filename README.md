@@ -24,34 +24,29 @@ shared by both.
 ## From brewing to a report
 
 1. **Choose a brewer.** Select V60, Hario Switch, AeroPress, or Ceado Hoop.
-   Selection initializes the scale and clears any previous brew result. Keep
-   the platform empty until initialization finishes.
-2. **Weigh the empty server.** Capture its mass automatically. Coffee dose comes
-   from the value you saved on the scale during bean preparation.
-3. **Start brewing.** Just pour; there is no Start button. Once the empty server
-   and dose are known the watch is Ready, and it starts the brew itself when hot
-   water reaches the bed probe, without the scale's Auto mode. Water poured
-   before the probe reacts still counts: the zero is the last stable weight in the
-   5 seconds before the pour. The watch displays added water and brew ratio, and
-   records weight and bed-probe temperature 10 times per second.
-4. **Capture beverage mass.** Lift the dripper off the server; the watch detects
-   the lift and stops the brew. Leave the server on the scale and the beverage
-   mass is calculated automatically without another tare.
-5. **Measure TDS.** Measure your coffee with the refractometer to receive a fresh
+   Selection goes straight to **Ready** with dual-sensor pour detection armed—no
+   empty-server capture, no tare, and no commands sent to the scale.
+2. **Adjust coffee dose (optional) and pour.** Ready shows the saved watch dose
+   (default 15.0 g) and live bed-probe temperature. Tap **-0.5g** / **+0.5g**
+   (or press Next / Select, or swipe) to adjust the dose in 0.5 g steps. Just
+   pour to start; there is no Start button. The brew starts automatically when
+   hot water reaches the bed probe—or, without a recent bed reading, on
+   successive weight rises on either sensor—and persists the brew's dose to NVS.
+   The watch identifies total vs. cup channels automatically, displays added
+   water, brew ratio, bed temperature, and drip outflow (g/s), and records both
+   channels and probe temperature at 10 Hz.
+3. **Lift the dripper to finish.** Lifting the dripper off the stand ends the
+   brew and advances directly to **Waiting TDS** with the measured beverage mass
+   from the cup sensor. Slow observed drip steps can emit a quiet advisory chirp
+   without ending the brew; pouring more water before TDS resumes the same brew.
+   See [Two-scale brewing](spec/two-scales.md).
+4. **Measure TDS.** Measure your coffee with the refractometer to receive a fresh
    concentration result.
-6. **Review the report.** See coffee dose, added water, beverage mass, brew time,
+5. **Review the report.** See coffee dose, added water, beverage mass, brew time,
    brew ratio, TDS, extraction yield, water retention per gram of coffee, a
-   Golden Cup chart and the brew's temperature and water curve. Pages advance
-   every 5 seconds; swipe or press Next to turn them yourself. The watch starts
-   the next brew on the brewer you used last.
-
-With the BOOKOO and a Lefu CK811 both connected, steps 2 and 4 disappear: no empty
-server and no lifting, the watch tells the two scales apart, measures the beverage and
-the drip flow directly and ends the brew only when the dripper is removed.
-With both scales stable and no bed temperature, successive weight increases on
-either scale start the timer, including a pour with the Switch valve closed.
-Slow observed drip-weight steps can make a quiet advisory chirp; they never end the brew. See
-[Two-scale brewing](spec/two-scales.md).
+   Golden Cup chart and the brew's temperature, water, and beverage curve. Pages
+   advance every 5 seconds; swipe or press Next to turn them yourself. The watch
+   starts the next brew on the brewer and dose you used last.
 
 Mass and volume use one decimal place. V60 and Hoop use the measured beverage
 mass:
@@ -79,34 +74,15 @@ this interval. Shutdown is suspended while an update check/download is busy.
 | Device | Role | Validated version |
 | --- | --- | --- |
 | M5Stack StopWatch | Interaction, device connections, and reports | ESP32-S3 |
-| BOOKOO Themis Ultra | Coffee dose and weight | Firmware 4.0.1, Ratio mode; Ratio + Auto for single-scale/no-probe fallback |
+| Timemore Black Mirror 2 (TES008) | Dual-sensor total & cup weight | 2 kg / 0.1 g; `181D`/`2A9D` 9-byte dual-channel notifications from community reverse engineering (hardware acceptance pending) |
 | DiFluid RS | TDS measurement | Firmware v002-005 |
-| Lefu CK811 | Second scale for two-scale brewing (total or cup) | 5 kg / 0.1 g; protocol from the open-source Pourista driver, not yet validated here |
 | Bed probe | Brew start and temperature trace | 100 kΩ B3950 NTC on G8, G9 = 3V3/2 reference |
 | SparkFun SEN-16474 (MAX30101) | Roast color mode, on the RoastWatch adapter | G5 = SDA, G6 = SCL; not yet validated on hardware |
 
-This is a prototype with real brewing walkthroughs completed. The firmware
-connects to the two peers configured in its transport; a general device picker
-is not yet available. The workflow depends on the events provided by these
-devices and firmware versions. Other models and versions have not been validated.
-
-### Single scale without a readable bed probe
-
-First capture the empty server and save the dose as above. Put BOOKOO in
-**Ratio + Auto**, assemble the brewer, then press **Start on BOOKOO** to enter
-its Ready state. The scale detects water and starts the timer; lifting the dripper
-ends it. The watch follows BOOKOO's Start/Stop, elapsed time and settled water.
-Auto Done re-zeroes the scale: **lift the server off the scale** to capture beverage
-mass (negative gross minus the saved empty-server mass), then measure TDS.
-
-This fallback is selected only by the physical Auto Ready event, with one scale,
-valid empty-server/dose references, and no valid probe reading for at least two
-seconds. Invalid ADC readings can also mean a cold/saturated probe, not confirmed
-physical disconnection. Probe arrival during this brew never switches ownership.
-Leaving Auto Ready, discarding a reviewed brew, or leaving Auto Done before
-weighing the server requires a new brew initialization; stale tare references are
-not reused. Two-scale and probe-started brews retain their existing behavior.
-Native tests cover this fallback; new-firmware hardware acceptance is still pending.
+The firmware connects to a Timemore Black Mirror 2 by advertised name
+(`Timemore Scale` / `Black Mirror`) and to the configured DiFluid RS peer address
+in `transport.c`. Earlier single-scale, BOOKOO, and Lefu CK811 paths have been
+removed so dual-sensor Black Mirror 2 brewing is the only scale mode.
 
 ## Roast color mode
 
