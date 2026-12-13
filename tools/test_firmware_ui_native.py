@@ -12,10 +12,7 @@ class HomeInput(unittest.TestCase):
         ui = (ROOT / "firmware/demo/main/ui.cpp").read_text()
         handlers = ui[ui.index("bool ui_enabled("):ui.index("// Probe temperature curve")]
         header = (ROOT / "firmware/demo/main/ui.h").read_text()
-        actions = (
-            header[header.index("enum {UI_HOME_WIFI"):].split(";", 1)[0] + ";\n"
-            + header[header.index("enum {UI_DOSE_DOWN"):].split(";", 1)[0] + ";"
-        )
+        actions = header[header.index("enum {UI_DOSE_DOWN"):].split(";", 1)[0] + ";"
         fixture = """
 #include <cassert>
 #include <cstdint>
@@ -24,7 +21,7 @@ enum {CW_HOME,CW_BREWER,CW_READY,CW_BREW,CW_TDS,CW_REPORT};
 #define CW_DOSE_MAX_CG 10000
 #include "design.h"
 struct UiState {
-    bool home=true, wifi_setup=false, home_scale=true, home_color=true;
+    bool wifi_setup=false;
 };
 struct cw_flow_t {
     int stage=CW_HOME;
@@ -36,22 +33,22 @@ struct cw_flow_t {
 int main() {
     cw_flow_t flow;
     UiState ui;
+    // Idle Home (Connect scale): only the bottom Wi-Fi / Dropbox setup button is active.
     assert(ui_hit(flow,234,82,&ui)==0);
-    assert(ui_hit(flow,234,200,&ui)==UI_HOME_BREW);
-    assert(ui_hit(flow,234,280,&ui)==UI_HOME_COLOR);
-    assert(ui_hit(flow,234,400,&ui)==UI_HOME_WIFI);
-    ui.home_scale=false;
-    ui.home_color=false;
     assert(ui_hit(flow,234,200,&ui)==0);
-    assert(ui_hit(flow,234,280,&ui)==0);
+    assert(ui_hit(flow,234,400,&ui)==1);
     ui.wifi_setup=true;
     assert(ui_hit(flow,234,365,&ui)==0); // Dropbox status
     assert(ui_hit(flow,130,410,&ui)==0); // Outside compact Close
     assert(ui_hit(flow,234,410,&ui)==1);
     assert(ui_enabled(flow,1,&ui)); // Physical Select
-    // Ready screen: split -0.5 g / +0.5 g bottom targets and bounds.
-    ui.home=false;
+    // Brewer carousel: bottom confirm action.
     ui.wifi_setup=false;
+    flow.stage=CW_BREWER;
+    flow.scale_ready=true;
+    assert(ui_hit(flow,234,200,&ui)==0);
+    assert(ui_hit(flow,234,400,&ui)==1);
+    // Ready screen: split -0.5 g / +0.5 g bottom targets and bounds.
     flow.stage=CW_READY;
     flow.scale_ready=true;
     flow.dose_cg=1500;
@@ -100,6 +97,30 @@ int main() {
             self.assertNotIn("audio.h", text)
             self.assertNotIn("audio_chirp", text)
             self.assertNotIn("esp_codec_dev", text)
+
+    def test_roast_color_removed(self):
+        for rel in (
+            "firmware/components/roast_color",
+            "firmware/components/max30101",
+            "firmware/components/app_mode",
+            "firmware/demo/main/color_mode.cpp",
+            "firmware/demo/main/color_mode.h",
+            "firmware/demo/main/color_sensor.c",
+            "firmware/demo/main/color_sensor.h",
+            "spec/colorimeter.md",
+        ):
+            self.assertFalse((ROOT / rel).exists(), rel)
+        for rel in (
+            "firmware/demo/main/main.cpp",
+            "firmware/demo/main/ui.h",
+            "firmware/demo/main/ui.cpp",
+            "firmware/demo/main/dropbox_setup.h",
+            "firmware/demo/main/dropbox_setup.c",
+            "firmware/demo/main/CMakeLists.txt",
+        ):
+            text = (ROOT / rel).read_text()
+            for token in ("roast_color", "color_mode", "color_sensor", "app_mode", "max30101", "dropbox_setup_color"):
+                self.assertNotIn(token, text, f"{token} in {rel}")
 
 
 if __name__ == "__main__":

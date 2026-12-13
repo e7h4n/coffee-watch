@@ -36,10 +36,7 @@
 - [ ] Reconnect never resumes an interrupted brew automatically.
 - [ ] Serial `probe` reads about 3.0 V on G8 at room temperature; 90 °C water
       reads 88–92 °C.
-- [ ] Boot shows Home; Black Mirror 2 connecting opens the brewer carousel,
-      attaching the RoastWatch color sensor opens roast color, whichever is first.
-- [ ] Color mode warm-up, 3-reading group, Dropbox upload, and baking-soda
-      calibration continue to pass.
+- [ ] Boot shows Connect scale; Black Mirror 2 connecting opens the brewer carousel.
 
 Automated checks run with `python3 -m unittest discover -s tools -v`.
 Physical checks are a checklist, not an assertion that every release passed them.

@@ -75,7 +75,7 @@ int main() {
             exe = Path(temp) / 'follow'
             command = [os.environ.get('CXX', 'c++'), '-std=c++17', '-Wall', '-Wextra', '-Werror']
             command += ['-I', str(ROOT / 'firmware/demo/main')]
-            for component in ['brew_record', 'brew_trace', 'coffee_flow', 'difluid_rs', 'dropbox_config', 'roast_color']:
+            for component in ['brew_record', 'brew_trace', 'coffee_flow', 'difluid_rs', 'dropbox_config']:
                 command += ['-I', str(ROOT / 'firmware/components' / component / 'include')]
             subprocess.run(command + [str(cpp), '-o', str(exe)], check=True, capture_output=True, text=True)
             subprocess.run([str(exe)], check=True, capture_output=True, text=True)

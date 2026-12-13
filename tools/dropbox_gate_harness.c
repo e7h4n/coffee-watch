@@ -23,7 +23,7 @@ typedef void *QueueHandle_t;
 typedef int *SemaphoreHandle_t;
 static int mutex, lock, creates, frees, callbacks;
 static bool send_failure, inspect_send, inspect_cleanup, callback_reentry;
-static bool inspect_recovery, color_failure;
+static bool inspect_recovery;
 static unsigned sends, erases, wifi_acquires;
 static int wifi_leases;
 static const char *last_error;
@@ -88,9 +88,6 @@ static void record_status(const cw_brew_record_t *r,cw_record_sync_t state,const
         assert(dropbox_setup_busy());
     }
 }
-static void color_status(const rc_record_t *r,cw_record_sync_t state,const char *path,const char *error) {
-    (void)r;record_status(NULL,state,path,error);
-}
 static struct {unsigned request;} view;
 static struct {char bytes[32];} account;
 static unsigned active_revision;
@@ -102,26 +99,14 @@ static void wipe_session(void) {
 }
 static bool store(bool erase) {assert(!mutex);if(erase)erases++;return true;}
 static void begin_auth(const cw_dropbox_command_t *c) {(void)c;assert(!mutex);}
-static bool clock_ready(void) {assert(!mutex);return !color_failure;}
+static bool clock_ready(void) {assert(!mutex);return true;}
 static bool refresh(void) {assert(!mutex);return true;}
 static bool verify_dropbox(void) {assert(!mutex);return true;}
-static bool current(void) {return active_revision==atomic_load(&revision);}
 static void run_diagnostic(void) {assert(!mutex);diagnostic=false;}
 static const char *upload_record(const cw_brew_record_t *r,cw_trace_snapshot_t *trace) {
     assert(!mutex);
     if(inspect_recovery) {record_file.trace=trace;trace=NULL;strcpy(record_file.pending_hash,"unresolved");}
     free(trace);record_status(r,CW_RECORD_SAVED,NULL,NULL);return NULL;
-}
-static void upload_color(const rc_record_t *r);
-static int64_t esp_timer_get_time(void) {return 0;}
-int rc_record_json(const rc_record_t *r,int64_t t,char *out,size_t n) {
-    (void)r;(void)t;snprintf(out,n,"{}");return 2;
-}
-static int upload(const char *p,const char *m,const char *j,size_t n,char *rev,size_t cap) {
-    (void)p;(void)m;(void)j;(void)n;assert(!mutex);snprintf(rev,cap,"confirmed");return 0;
-}
-static const char *upload_error(int result,const char *a,const char *b,const char *c,const char *d) {
-    (void)result;(void)a;(void)b;(void)c;(void)d;return NULL;
 }
 typedef struct {bool start;} esp_sntp_config_t;
 #define ESP_NETIF_SNTP_DEFAULT_CONFIG(s) ((esp_sntp_config_t){.start=true})
@@ -132,14 +117,13 @@ static void dropbox_task(void *arg);
 #include "production_functions.inc"
 
 static cw_brew_record_t brew={.id="brew",.revision=1};
-static rc_record_t color={.id="color",.revision=1};
 static cw_trace_snapshot_t *trace(void) {
     assert(!owned_trace);owned_trace=calloc(1,sizeof(cw_trace_snapshot_t));assert(owned_trace);return owned_trace;
 }
 static void reset(void) {
     assert(!mutex);clear_record();assert(!owned_trace);
     queued=0;callbacks=frees=0;sends=erases=wifi_acquires=0;wifi_leases=0;last_error=NULL;
-    send_failure=inspect_send=inspect_cleanup=callback_reentry=inspect_recovery=color_failure=false;
+    send_failure=inspect_send=inspect_cleanup=callback_reentry=inspect_recovery=false;
     admission=&mutex;commands=queue;maintenance=false;task_entry=NULL;
     atomic_store(&admission_ready,true);atomic_store(&pending,0);
     atomic_store(&occupied,false);atomic_store(&have_credentials,true);atomic_store(&revision,7);
@@ -164,7 +148,7 @@ int main(void) {
     assert(!dropbox_setup_maintenance_begin()&&dropbox_setup_busy()&&dropbox_setup_unsaved());
     for(int op=1;op<=4;op++) {cw_dropbox_command_t c={.op=op};assert(!dropbox_setup_submit(&c));}
     assert(!dropbox_setup_record(&brew,trace())&&frees==1);
-    assert(!dropbox_setup_color(&color));assert(atomic_load(&revision)==7&&sends==0);
+    assert(atomic_load(&revision)==7&&sends==0);
     dropbox_setup_maintenance_end();dropbox_setup_init();assert(creates==1&&task_entry);
     assert(!dropbox_setup_maintenance_begin());
     if(!setjmp(worker_exit))task_entry(NULL);
@@ -174,7 +158,6 @@ int main(void) {
     atomic_store(&have_credentials,false);callback_reentry=true;
     for(int op=1;op<=4;op++) {cw_dropbox_command_t c={.op=op};assert(!dropbox_setup_submit(&c));}
     assert(!dropbox_setup_record(&brew,trace()));assert(frees==1&&!strcmp(last_error,"maintenance_busy"));
-    assert(!dropbox_setup_color(&color)&&!strcmp(last_error,"maintenance_busy"));
     assert(atomic_load(&revision)==7&&sends==0&&erases==0&&atomic_load(&pending)==0);
     assert(dropbox_setup_busy()&&!dropbox_setup_unsaved());dropbox_setup_maintenance_end();assert_idle();
 
@@ -187,26 +170,24 @@ int main(void) {
         reset();inspect_send=true;send_failure=true;assert(!dropbox_setup_submit(&c));assert_idle();
     }
     reset();inspect_send=true;
-    assert(dropbox_setup_record(&brew,trace()));assert(dropbox_setup_color(&color));
+    assert(dropbox_setup_record(&brew,trace()));assert(dropbox_setup_record(&brew,NULL));
     assert(atomic_load(&pending)==2);queued_command_t item=dequeue();
     assert(!dropbox_setup_maintenance_begin());free(item.trace);finish_work();
     (void)dequeue();assert(!dropbox_setup_maintenance_begin());finish_work();assert(frees==1);assert_idle();
 
     reset();inspect_send=inspect_cleanup=true;send_failure=true;callback_reentry=true;
     assert(!dropbox_setup_record(&brew,trace()));assert(frees==1&&callbacks==1);assert_idle();
-    assert(!dropbox_setup_color(&color));assert(callbacks==2);assert_idle();
     reset();atomic_store(&have_credentials,false);assert(!dropbox_setup_record(&brew,trace()));
     assert(frees==1&&!strcmp(last_error,"authorize_first"));assert_idle();
-    assert(!dropbox_setup_color(&color));assert_idle();
 
     // Queue capacity failure balances only its own reservation; transferred trace
     // remains worker-owned on success and is freed exactly once on all failures.
-    reset();for(unsigned i=0;i<8;i++)assert(dropbox_setup_color(&color));
+    reset();for(unsigned i=0;i<8;i++)assert(dropbox_setup_record(&brew,NULL));
     inspect_cleanup=true;assert(!dropbox_setup_record(&brew,trace()));assert(frees==1&&atomic_load(&pending)==8);
     inspect_cleanup=false;drain_worker();assert_idle();
 
     // Actual worker, stale-authorization branch, callbacks/reentry and cleanup.
-    reset();assert(dropbox_setup_record(&brew,trace()));assert(dropbox_setup_color(&color));
+    reset();assert(dropbox_setup_record(&brew,trace()));assert(dropbox_setup_record(&brew,NULL));
     cw_dropbox_command_t revoke={.op=2}; // revoke is intentionally refused with queued work
     assert(!dropbox_setup_submit(&revoke));atomic_fetch_add(&revision,1);
     // Two stale items skip Wi-Fi acquire; only the callback-reentered op=3 acquires once.
@@ -231,10 +212,5 @@ int main(void) {
     assert(frees==0&&record_file.trace);
     record_file.brew_pending=false;assert_idle(); // confirmed again; cache untouched
     clear_record();assert(frees==1);assert_idle();
-
-    // Exercise production upload_color's early failure and successful retry.
-    reset();color_failure=true;assert(dropbox_setup_color(&color));drain_worker();
-    assert(record_file.color_pending&&dropbox_setup_unsaved()&&!dropbox_setup_maintenance_begin());
-    color_failure=false;assert(dropbox_setup_color(&color));drain_worker();assert(!record_file.color_pending);assert_idle();
     reset();puts("all Dropbox gate tests passed");return 0;
 }

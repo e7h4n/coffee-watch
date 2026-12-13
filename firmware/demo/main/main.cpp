@@ -3,9 +3,6 @@
 #include "brew_backup.h"
 #include "design.h"
 #include "probe_trace.h"
-#include "color_mode.h"
-#include "color_sensor.h"
-#include "app_mode.h"
 #include "launcher_app.h"
 #include "firmware_update.h"
 #include "esp_task_wdt.h"
@@ -26,8 +23,6 @@
 static QueueHandle_t events,console_commands;
 static cw_flow_t flow;
 static UiState ui;
-// Home picks the product: brew assistant (scale) or roast colorimeter (MAX30101).
-static cw_app_t app;
 static unsigned rs_epoch;
 static cw_record_tracker_t records;
 static bool render_needed=true,rs_requested;
@@ -88,11 +83,8 @@ static void trace_follow(int64_t us) {
     else if(flow.stage!=CW_BREW)probe_trace_stop();
     trace_stage=flow.stage;
 }
-// Home from anywhere: leaves roast color, ends the brew session (a connected scale
-// stays connected and is offered on Home) and keeps Wi-Fi and Dropbox running.
+// Home from anywhere: ends the brew session and keeps Wi-Fi and Dropbox running.
 static void go_home() {
-    if(app.mode==CW_APP_COLOR)color_mode_leave();
-    cw_app_home(&app);
     if(ui.wifi_setup)wifi_setup_close();
     cw_home(&flow);transport_drop_rs();rs_requested=false;rs_epoch=0;
     if(!flow.scale_ready)transport_find_scale();
@@ -100,41 +92,22 @@ static void go_home() {
     ui={};ui.battery=battery;ui.network=network;queue_read=queue_write=0;render_needed=true;
     ESP_LOGI("flow","Home generation=%u",flow.generation);
 }
-static void enter_color(int64_t now) {color_mode_enter(now);render_needed=true;ESP_LOGI("app","roast color");}
-// With the scale connected the brew flow already waits at the brewer carousel.
-static void enter_brew() {render_needed=true;ESP_LOGI("app","brew stage=%u",flow.stage);}
-// A link with a new epoch is a scale's new connection; Home re-announces links that
-// were already up, and those must not reopen brewing.
-static unsigned scale_epoch_seen;
-static void app_link(bool fresh=false) {
-    bool idle=!flow.interrupted&&(flow.stage==CW_HOME||flow.stage==CW_BREWER);
-    cw_app_mode_t was=app.mode;cw_app_scale(&app,flow.scale_ready,fresh,ui.wifi_setup,idle);
-    if(was==CW_APP_HOME&&app.mode==CW_APP_BREW)enter_brew();
-    else if(was==CW_APP_BREW&&app.mode==CW_APP_HOME)go_home();
-}
-// Display-only view of the dual-sensor brew and the connected Black Mirror 2.
+// Display-only view of the dual-sensor brew.
 static void dual_view() {
     ui.dual.active=(flow.stage==CW_BREW||flow.stage==CW_TDS||flow.stage==CW_REPORT)&&!flow.interrupted;
     ui.dual.out_valid=flow.stage==CW_BREW&&flow.duo.phase==CW_DUO_BREWING;
     ui.dual.out_gps=flow.duo.out_cgps/100.f;
     ui.dual.open_valid=ui.dual.active&&cw_brewer_immersion(flow.brewer)&&flow.duo.open_valid&&flow.duo.open_us>=flow.onset_us;
     ui.dual.open_ms=ui.dual.open_valid?(uint32_t)((flow.duo.open_us-flow.onset_us)/1000):0;
-    snprintf(ui.home_scales,sizeof ui.home_scales,"%s",flow.scale_ready?"Black Mirror 2":"");
 }
 static void animate(int dir) {
-    if(app.mode!=CW_APP_BREW||flow.stage!=CW_BREWER)return;
+    if(flow.stage!=CW_BREWER||!flow.scale_ready||flow.interrupted||ui.wifi_setup)return;
     if(ui.carousel_dir) {if(queue_write-queue_read<16)queued[queue_write++%16]=dir;return;}
     ui.carousel_dir=dir;ui.carousel_from=flow.brewer;ui.carousel_progress=0;animation_start=now_us();render_needed=true;
 }
 static void action(int which) {
     if(!ui_enabled(flow,which,&ui)||ui.carousel_dir)return;
     if(ui.wifi_setup) {wifi_setup_close();ui.wifi_setup=false;ui.held=0;render_needed=true;return;}
-    if(app.mode==CW_APP_HOME) {
-        if(which==UI_HOME_WIFI) {ui.wifi_setup=true;ui.held=0;wifi_setup_open();render_needed=true;}
-        else if(which==UI_HOME_BREW&&cw_app_choose(&app,CW_APP_BREW))enter_brew();
-        else if(which==UI_HOME_COLOR&&cw_app_choose(&app,CW_APP_COLOR))enter_color(now_us());
-        return;
-    }
     if(which==1&&(flow.stage==CW_HOME||(!flow.scale_ready&&flow.stage==CW_BREWER))) {ui.wifi_setup=true;ui.held=0;wifi_setup_open();render_needed=true;return;}
     if(which==1&&flow.stage==CW_BREWER) {cw_choose(&flow,flow.brewer);if(flow.stage==CW_READY)save_brewer(flow.brewer);return;}
     if(flow.stage==CW_READY) {
@@ -145,9 +118,7 @@ static void action(int which) {
 }
 static void back() {
     if(ui.wifi_setup) {wifi_setup_close();ui.wifi_setup=false;ui.held=0;render_needed=true;return;}
-    if(app.mode==CW_APP_HOME)return;
-    // Back from the brewer carousel is Home.
-    if(flow.stage==CW_BREWER||flow.stage==CW_HOME) {go_home();return;}
+    if(flow.stage==CW_HOME&&!flow.interrupted)return;
     cw_back(&flow);
     transport_drop_rs();rs_requested=false;rs_epoch=0;if(!flow.scale_ready)transport_find_scale();
     BatteryGauge battery=ui.battery;cw_network_view_t network=ui.network;
@@ -174,14 +145,14 @@ static void input_tick(BoardInput raw,int64_t now) {
     if(in.next&&in.select&&!in.chord) {in.chord=true;in.chord_start=now;in.next_consumed=in.select_consumed=true;}
     if(in.next&&in.next_gen!=flow.generation)in.next_consumed=true;
     if(in.select&&in.select_gen!=flow.generation)in.select_consumed=true;
-    bool ready_dose=!ui.wifi_setup&&app.mode==CW_APP_BREW&&flow.stage==CW_READY&&!flow.interrupted;
+    bool ready_dose=!ui.wifi_setup&&flow.stage==CW_READY&&flow.scale_ready&&!flow.interrupted;
     if(in.chord) {
         if(in.chord_start&&in.next&&in.select&&now-in.chord_start>=900000) {go_home();in.chord_start=0;}
         if(!in.next&&!in.select)in.chord=false;
     } else {
         if(in.next&&!in.next_consumed&&now-in.next_start>=650000) {in.next_consumed=true;in.select_consumed=true;back();}
         if(!in.next&&prev_next&&!in.next_consumed&&in.next_gen==flow.generation) {
-            if(!ui.wifi_setup&&app.mode==CW_APP_BREW&&flow.stage==CW_BREWER)animate(1);
+            if(!ui.wifi_setup&&flow.stage==CW_BREWER&&flow.scale_ready&&!flow.interrupted)animate(1);
             else if(ready_dose)action(UI_DOSE_DOWN);
             else turn_page(1,now);
         }
@@ -201,7 +172,7 @@ static void input_tick(BoardInput raw,int64_t now) {
         else if(!in.touch_cancel) {
             int dx=in.last_x-in.start_x,dy=in.last_y-in.start_y;
             if(!ui.wifi_setup&&std::abs(dx)>50&&std::abs(dx)>std::abs(dy)) {
-                if(app.mode==CW_APP_BREW&&flow.stage==CW_BREWER)animate(dx<0?1:-1);
+                if(flow.stage==CW_BREWER&&flow.scale_ready&&!flow.interrupted)animate(dx<0?1:-1);
                 else if(ready_dose)action(dx>0?UI_DOSE_UP:UI_DOSE_DOWN);
                 else turn_page(dx<0?1:-1,now);
             }
@@ -244,8 +215,8 @@ static void flow_follow(cw_stage_t before,int64_t us,bool record_event) {
 static void receive(const demo_event_t &e) {
     cw_stage_t before=flow.stage;
     switch(e.kind) {
-    case DE_SCALE_UP: {bool fresh=e.epoch!=scale_epoch_seen;scale_epoch_seen=e.epoch;cw_scale_link(&flow,true,e.epoch);app_link(fresh);break;}
-    case DE_SCALE_DOWN:cw_scale_link(&flow,false,e.epoch);probe_trace_weight(false,0);probe_trace_aux(false,0);app_link();break;
+    case DE_SCALE_UP:cw_scale_link(&flow,true,e.epoch);break;
+    case DE_SCALE_DOWN:cw_scale_link(&flow,false,e.epoch);probe_trace_weight(false,0);probe_trace_aux(false,0);break;
     case DE_SCALE:
         if(scale_count&&e.us>scale_last_us) {int64_t gap=e.us-scale_last_us;if(gap>scale_max_gap_us)scale_max_gap_us=gap;}
         if(!scale_count)scale_first_us=e.us;
@@ -261,7 +232,6 @@ static void receive(const demo_event_t &e) {
     case DE_RS:if(e.epoch==rs_epoch)cw_rs_message(&flow,&e.data.rs,e.us);break;
     case DE_WIFI:ui.network=e.data.network;if(ui.wifi_setup)network_activity_us=e.us;ESP_LOGI("network","state=%u setup=%u paired=%u saved=%u reason=%d",ui.network.state,ui.network.setup_active,ui.network.paired,ui.network.saved,ui.network.reason);break;
     case DE_RECORD:
-        color_mode_record(e.data.record);
         if(!strcmp(e.data.record.id,records.record.id)&&(!ui.record_visible||e.data.record.revision>=ui.record.revision)) {ui.record=e.data.record;ui.record_visible=true;network_activity_us=e.us;}
         break;
     case DE_ERROR:snprintf(flow.error,sizeof flow.error,"%s",e.data.error);ESP_LOGE("flow","%s",flow.error);break;
@@ -284,13 +254,13 @@ extern "C" void app_main() {
     ESP_ERROR_CHECK(esp_task_wdt_add(nullptr));
     setvbuf(stdin,nullptr,_IONBF,0);ESP_ERROR_CHECK(nvs_flash_init());
     events=xQueueCreate(128,sizeof(demo_event_t));console_commands=xQueueCreate(4,sizeof(ConsoleCommand));configASSERT(events&&console_commands);
-    cw_init(&flow);flow.brewer=saved_brewer();cw_set_dose(&flow,saved_dose());board_init();color_sensor_init();cw_app_init(&app);
-    probe_trace_init();ui.home=true;
+    cw_init(&flow);flow.brewer=saved_brewer();cw_set_dose(&flow,saved_dose());board_init();
+    probe_trace_init();
     bool charging = board_battery_charging();
     ui.battery.percent = board_battery_percent();
     ui_tick(flow,ui,now_us());ui_draw(flow,ui);board_present();
     uint8_t mac[6];esp_read_mac(mac,ESP_MAC_WIFI_STA);char session[40];
-    snprintf(session,sizeof session,"%02x%02x%02x%02x%02x%02x-%08lx%08lx",mac[0],mac[1],mac[2],mac[3],mac[4],mac[5],(unsigned long)esp_random(),(unsigned long)esp_random());cw_record_init(&records,session);color_mode_init(session);
+    snprintf(session,sizeof session,"%02x%02x%02x%02x%02x%02x-%08lx%08lx",mac[0],mac[1],mac[2],mac[3],mac[4],mac[5],(unsigned long)esp_random(),(unsigned long)esp_random());cw_record_init(&records,session);
     wifi_setup_init();ESP_ERROR_CHECK(firmware_update_init());transport_init();xTaskCreate(console_task,"console",4096,nullptr,2,nullptr);
 #if !CONFIG_CW_LAUNCHER_APP
     const int64_t health_started=now_us();bool boot_health_checked=false;
@@ -304,7 +274,6 @@ extern "C" void app_main() {
     int32_t last_dose=flow.dose_cg;
     bool last_scale=flow.scale_ready,last_rs=flow.rs_ready,last_interrupted=flow.interrupted;
     unsigned probe_seq=0;
-    int64_t last_sensor_poll=-1000000;cw_app_mode_t last_mode=app.mode;
     for(;;) {
         ESP_ERROR_CHECK(esp_task_wdt_reset());
         demo_event_t e;unsigned n=0;while(n++<32&&xQueueReceive(events,&e,0)==pdTRUE)receive(e);
@@ -322,25 +291,9 @@ extern "C" void app_main() {
         int64_t now=now_us();
         BoardInput raw=board_input();
         if(raw.next||raw.select||(raw.touch_valid&&raw.touch))last_activity=now;
-        // Home polls G5/G6 twice a second; a newly attached color sensor picks roast color.
-        if(app.mode==CW_APP_HOME&&now-last_sensor_poll>=500000) {
-            last_sensor_poll=now;bool present=app.sensor_present;
-            cw_app_sensor(&app,color_sensor_probe(),ui.wifi_setup);
-            if(app.sensor_present!=present)render_needed=true;
-            if(app.mode==CW_APP_COLOR)enter_color(now);
-        }
-        ui.home=app.mode==CW_APP_HOME;ui.home_scale=flow.scale_ready;ui.home_color=app.sensor_present;dual_view();
-        if(app.mode==CW_APP_COLOR) {
-            if(color_mode_tick(now))last_activity=now;
-            if(color_mode_input(raw,now,ui))go_home();
-            else if(color_mode_sensor_lost(now)) {
-                ESP_LOGW("app","color sensor stopped answering; Home");
-                color_mode_leave();cw_app_sensor_lost(&app);go_home();
-            }
-        } else input_tick(raw,now);
-        if(app.mode==CW_APP_BREW&&flow.stage==CW_HOME&&!flow.interrupted)go_home();
-        if(app.mode!=last_mode) {last_mode=app.mode;last_activity=now;render_needed=true;}
-        ui.home=app.mode==CW_APP_HOME;ui.home_scale=flow.scale_ready;ui.home_color=app.sensor_present;dual_view();
+        dual_view();
+        input_tick(raw,now);
+        dual_view();
         trace_follow(now);
         if (now - last_battery >= 1000000) {
             last_battery = now;
@@ -364,7 +317,7 @@ extern "C" void app_main() {
             boot_health_checked=true;
             // NVS startup was checked above without erase; a rendered first frame,
             // ten seconds of event-loop heartbeats and a live main watchdog are
-            // local health. Network, scale and optional color sensor are not gates.
+            // local health. Network and scale are not gates.
             esp_err_t health=firmware_update_mark_running_valid_after_health(board_canvas().width()==468&&board_canvas().height()==466,true);
             ESP_LOGI("update","boot health result=%s",esp_err_to_name(health));
         }
@@ -379,8 +332,7 @@ extern "C" void app_main() {
         }
         ConsoleCommand cmd;
         if(xQueueReceive(console_commands,&cmd,0)==pdTRUE) {
-            if(app.mode==CW_APP_COLOR&&color_mode_console(cmd.line,now))last_activity=now;
-            else if(!strcmp(cmd.line,"screen"))board_dump();
+            if(!strcmp(cmd.line,"screen"))board_dump();
             else if(!strcmp(cmd.line,"scales")) {
                 double span=(scale_last_us-scale_first_us)/1e6;
                 printf("SCALES bm2=%u ch0_cg=%ld ch1_cg=%ld count=%u hz=%.2f max_gap_ms=%lld last_ms_ago=%lld\n",flow.scale_ready,(long)flow.live_cg[0],(long)flow.live_cg[1],scale_count,
@@ -405,7 +357,6 @@ extern "C" void app_main() {
                 for(unsigned i=0;i<8;i++)if(brew_backup_json(i,json,sizeof json)>0) {printf("BACKUP %s\n",json);count++;}
                 printf("BACKUPS count=%u trace_samples_persisted=false\n",count);
             }
-            else if(!strcmp(cmd.line,"mode"))printf("MODE %s sensor=%u scale=%u\n",app.mode==CW_APP_HOME?"home":app.mode==CW_APP_BREW?"brew":"color",app.sensor_present,flow.scale_ready);
             else if(!strcmp(cmd.line,"netstatus"))printf("NETWORK state=%u setup=%u paired=%u saved=%u reason=%d setup_error=%d\n",ui.network.state,ui.network.setup_active,ui.network.paired,ui.network.saved,ui.network.reason,ui.network.setup_error);
             else if(!strcmp(cmd.line,"status")) {
                 printf("STATUS stage=%u generation=%u scale=%u rs=%u dose_cg=%ld ch0_cg=%ld ch1_cg=%ld beverage_cg=%ld\n",flow.stage,flow.generation,flow.scale_ready,flow.rs_ready,(long)flow.dose_cg,(long)flow.live_cg[0],(long)flow.live_cg[1],(long)flow.beverage_cg);
@@ -417,8 +368,6 @@ extern "C" void app_main() {
                 printf("PROBE valid=%u celsius=%.2f ratio=%.4f ntc_mv=%d ref_mv=%d trace_active=%u brew_started=%u samples=%u truncated=%u\n",p.valid,(double)p.celsius,(double)p.ratio,p.ntc_mv,p.ref_mv,p.active,p.brew_started,p.count,p.truncated);
             }
             else if(!strcmp(cmd.line,"home")) {last_activity=now;go_home();}
-            // The Home tiles from the console; only a connected device can be opened.
-            else if(!strcmp(cmd.line,"open brew")||!strcmp(cmd.line,"open color")) {last_activity=now;if(app.mode==CW_APP_HOME&&!ui.wifi_setup)action(cmd.line[5]=='b'?UI_HOME_BREW:UI_HOME_COLOR);}
             else if(!strcmp(cmd.line,"next")) {last_activity=now;animate(1);}
             else if(!strcmp(cmd.line,"select")) {last_activity=now;action(1);}
             else if(!strcmp(cmd.line,"dose+")) {last_activity=now;action(UI_DOSE_UP);}
@@ -439,20 +388,12 @@ extern "C" void app_main() {
             board_shutdown();
             vTaskSuspend(nullptr);
         }
-        bool active_brew=app.mode==CW_APP_BREW&&flow.stage==CW_BREW&&!flow.interrupted&&!ui.wifi_setup;
+        bool active_brew=flow.stage==CW_BREW&&!flow.interrupted&&!ui.wifi_setup;
         board_set_brightness(design::display::target_brightness(now,last_activity,active_brew||ui.carousel_dir!=0));
-        bool animating=false;
-        if(app.mode==CW_APP_COLOR) {
-            // The meter redraws at 10 Hz (live index, warm-up clock), faster while animating.
-            animating=color_mode_animating(now);
-            if(animating||now-last_draw>=100000)render_needed=true;
-            if(render_needed&&now-last_draw>=design::motion::frame_us) {color_mode_draw(ui);board_present();last_draw=now;render_needed=false;}
-        } else {
-            if(app.mode==CW_APP_BREW&&ui_result_pages(flow)>1&&!ui.wifi_setup&&now-ui.page_us>=result_page_us)turn_page(1,now);
-            animating=ui_tick(flow,ui,now);
-            if(animating)render_needed=true;
-            if(render_needed&&now-last_draw>=design::motion::frame_us) {ui_draw(flow,ui);board_present();last_draw=now;render_needed=false;}
-        }
+        if(ui_result_pages(flow)>1&&!ui.wifi_setup&&now-ui.page_us>=result_page_us)turn_page(1,now);
+        bool animating=ui_tick(flow,ui,now);
+        if(animating)render_needed=true;
+        if(render_needed&&now-last_draw>=design::motion::frame_us) {ui_draw(flow,ui);board_present();last_draw=now;render_needed=false;}
         bool fast_loop=active_brew||ui.carousel_dir!=0||animating||raw.next||raw.select||(raw.touch_valid&&raw.touch);
         vTaskDelay(pdMS_TO_TICKS(fast_loop?1:20));
     }
