@@ -34,8 +34,10 @@ Forget saved network explicitly erases that namespace and disconnects Wi-Fi.
 The watch is a temporary peripheral in addition to its normal scale/RS central
 role. NimBLE supports three connections and LE Secure Connections with MITM
 passkey pairing, display-only input capability, and no persistent bonds. A new
-code is generated for each setup opening or browser disconnect. Closing setup
-stops advertising and terminates its browser connection; Wi-Fi remains running.
+code is generated for each setup opening or browser disconnect. Opening setup
+acquires an on-demand Wi-Fi lease; closing setup stops advertising, terminates
+its browser connection, and releases that lease so Wi-Fi stops once no upload
+or update is active.
 The standard NimBLE store callbacks are initialized before host startup because
 SMP checks storage capacity even when persistent bonding is disabled.
 Scale/RS connections are not owned by the provisioning GATT server.
@@ -71,14 +73,17 @@ One network task serializes Wi-Fi operations. If replacing an active network,
 it waits for the real disconnect event before applying the pending credentials.
 Only IP_EVENT_STA_GOT_IP confirms connection and commits credentials. ATT write
 success only accepts a configuration packet. Failure leaves a previously saved
-network intact; it never silently reconnects to an alternate network. Credentials
-are loaded on boot and one connection attempt is made. Disconnect/failure stays
-visible until the user explicitly submits network details again or reboots.
-No application retry loop, elapsed-time completion, SoftAP fallback or periodic
-connection check is present. Wi-Fi events do not change settled brew data.
+network intact; it never silently reconnects to an alternate network. To save
+battery, Wi-Fi stays stopped at boot and while brewing; the station starts on
+demand only while Wi-Fi/Dropbox setup is open or an upload / standalone OTA
+operation holds a lease, and calls `esp_wifi_stop()` as soon as the last lease
+is released. No background reconnect loop, elapsed-time completion, SoftAP
+fallback or periodic connection check is present. Wi-Fi events do not change
+settled brew data.
 
-Network/setup state changes count as activity for the existing 10-minute idle
-shutdown; periodic battery sampling, BLE status reads and rendering do not.
+Setup screen state changes count as activity for the existing 10-minute idle
+shutdown; background on-demand upload radio transitions, periodic battery
+sampling, BLE status reads and rendering do not.
 The factory partition is 4 MiB to accommodate the Wi-Fi driver and font assets;
 NVS and PHY offsets are unchanged. OTA is not added by this feature.
 

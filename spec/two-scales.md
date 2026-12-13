@@ -4,7 +4,7 @@ Coffee Watch supports one scale mode: the **Timemore Black Mirror 2 (TES008)**
 dual-sensor coffee scale. A brew needs no empty server, no tare, and no scale
 button presses: the watch reads both channels from the scale, identifies total
 vs. cup automatically, starts at the pour, and ends only when the dripper is
-removed. Slow dripping produces advisory sounds, never an automatic end.
+removed. Operation is silent (audio alerts are removed).
 
 ## Setup and dose
 
@@ -30,12 +30,11 @@ removed. Slow dripping produces advisory sounds, never an automatic end.
 | Roles | The channel that rose is the total channel. Its gain is never smaller than the cup channel's in a dual-sensor stand, so a cup-channel gain 2 g larger for 2 s swaps the roles automatically |
 | Values | Water = total gain, beverage = cup gain, in the dripper = water − beverage. Out flow = beverage change over the last 2 s. For Switch and AeroPress the drain start (valve open, press) is the first sample 0.3 g up in the first 2 s window reaching 1 g/s |
 | End | Only a total-channel drop ≥30 g, confirmed at a lower plateau for 1 s within 0.2 g, ends the brew. The timestamp is the first observed drop, not the confirmation or last old plateau. If beverage also falls ≥5 g relative to its pre-lift reading, the candidate is latched as server handling until total mass recovers; returning the server cup-first cannot end the brew. Quiet, steeping and slow dripping never end it |
-| Slow-drip sound | While brewing, after ≥5 g of beverage: a new 0.1–0.2 g high-water step on the cup channel, ≥1 s after the previous rise, with total mass within 0.5 g over 2 s, requests one quiet 30 ms chirp. Silence, fast flow, adding water and duplicate readings do not chirp. This is a mass-step hint, not an exact physical drop count |
 | After the end | Straight to Waiting TDS with the cup channel's beverage. Until TDS arrives late drips raise the beverage, a 5 g drop (server lifted) freezes it, and 3 g more water for 0.5 s resumes the brew with the same clock |
 
 ## Display
 
-- Ready: `Pour to start`, breathing `Ready`, Dose (g) and Bed (°C), and the
+- Ready: `Pour to start`, static accent `Ready`, Dose (g) and Bed (°C), and the
   split `-0.5g` / `+0.5g` bottom bar.
 - Brewing: water (ml) as the hero, then Ratio, Bed and **Out** (g/s, in the
   beverage colour) at 34px; the chart draws the beverage band in front of the

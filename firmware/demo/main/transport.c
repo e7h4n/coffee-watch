@@ -32,6 +32,10 @@ static uint8_t own_type;
 static unsigned epochs,wanted;
 static int pending=-1;
 static bool synced,scanning,requested_scale_restart,discard_rs_connect;
+// Periodic BLE scan: 1.5 s active burst every 10 s (8.5 s radio-quiet gap).
+static const int32_t SCAN_BURST_MS=1500;
+static const uint32_t SCAN_IDLE_MS=8500;
+static struct ble_npl_callout scan_timer;
 static int gap(struct ble_gap_event*,void*);
 static void fail(const char *what,int rc) {
     ESP_LOGE("ble","%s rc=%d",what,rc);
@@ -45,7 +49,8 @@ static void link(peer_t *p,bool up) {
     demo_event_t e={.kind=kinds[kind(p)][up],.epoch=p->epoch,.us=esp_timer_get_time()};demo_post(&e);
     ESP_LOGI("ble","%s %s epoch=%u conn=%u",names[kind(p)],up?"ready":"down",p->epoch,p->conn);
 }
-static void scan(void);
+static void scan_now(void);
+static void schedule_scan(void);
 static bool decrypt(void *ctx,const uint8_t *cipher,uint8_t *plain,size_t n) {
     static const uint8_t key[16]={0x7a,0x3f,0xe9,0x1c,0x8b,0x5d,0x2a,0x6e,0x4c,0x91,0xf7,0x38,0xb2,0x64,0xd5,0x0a};
     uint8_t iv[16]={0x9e,0x2b,0x7c,0x45,0x1f,0x8a,0x3d,0x6b,0xe4,0x57,0x92,0x0c,0x8f,0x3a,0x6d,0xb1};
@@ -138,22 +143,23 @@ static int gap(struct ble_gap_event *e,void *ctx) {
     case BLE_GAP_EVENT_DISC: {
         if(pending>=0)break;
         int which=scan_target(&e->disc);if(which<0)break;
+        ble_npl_callout_stop(&scan_timer);
         int rc=ble_gap_disc_cancel();scanning=false;if(rc) {fail("End scan",rc);break;}
         pending=which;
         rc=ble_gap_connect(own_type,which==SCALE?&scale_address:&rs_address,10000,NULL,gap,NULL);
-        if(rc) {pending=-1;fail("Connect",rc);scan();}
+        if(rc) {pending=-1;fail("Connect",rc);schedule_scan();}
         break;
     }
-    case BLE_GAP_EVENT_DISC_COMPLETE:scanning=false;break;
+    case BLE_GAP_EVENT_DISC_COMPLETE:scanning=false;schedule_scan();break;
     case BLE_GAP_EVENT_CONNECT: {
         int which=pending;pending=-1;
-        if(discard_rs_connect&&which==RS) {discard_rs_connect=false;if(!e->connect.status)ble_gap_terminate(e->connect.conn_handle,BLE_ERR_REM_USER_CONN_TERM);scan();break;}
-        if(e->connect.status||which<0) {fail("Connection response",e->connect.status);scan();break;}
+        if(discard_rs_connect&&which==RS) {discard_rs_connect=false;if(!e->connect.status)ble_gap_terminate(e->connect.conn_handle,BLE_ERR_REM_USER_CONN_TERM);schedule_scan();break;}
+        if(e->connect.status||which<0) {fail("Connection response",e->connect.status);schedule_scan();break;}
         peer_t *p=&peers[which];memset(p,0,sizeof *p);p->connected=true;p->conn=e->connect.conn_handle;p->epoch=++epochs;
         static const uint16_t service_uuid[PEERS]={TIMEMORE_BM2_SERVICE,0x00fa};
         int rc=ble_gattc_disc_svc_by_uuid(p->conn,BLE_UUID16_DECLARE(service_uuid[which]),services,p);
         if(rc)fail("Service discovery",rc);
-        scan();
+        schedule_scan();
         break;
     }
     case BLE_GAP_EVENT_DISCONNECT: {
@@ -161,7 +167,7 @@ static int gap(struct ble_gap_event *e,void *ctx) {
         if(p) {
             p->connected=p->ready=false;rs_stream_reset(&p->stream);link(p,false);
             if(p==&peers[SCALE]&&requested_scale_restart)requested_scale_restart=false;
-            scan();
+            scan_now();
         }
         break;
     }
@@ -187,17 +193,26 @@ static int gap(struct ble_gap_event *e,void *ctx) {
     }
     return 0;
 }
-// Scans while a wanted peer is missing (50 % duty); restarting resets the controller's
-// duplicate filter, so a peer seen while it was not wanted is reported again.
-static void scan(void) {
-    if(!synced||scanning||pending>=0)return;
-    bool missing=false;for(unsigned i=0;i<PEERS;i++)if((wanted>>i&1)&&!peers[i].connected)missing=true;
-    if(!missing)return;
-    struct ble_gap_disc_params params={.itvl=160,.window=80,.passive=0,.filter_duplicates=1};
-    int rc=ble_gap_disc(own_type,BLE_HS_FOREVER,&params,gap,NULL);
+static bool peer_missing(void) {
+    for(unsigned i=0;i<PEERS;i++)if((wanted>>i&1)&&!peers[i].connected)return true;
+    return false;
+}
+// Runs a bounded active scan burst (1.5 s) while a wanted peer is missing, then waits
+// SCAN_IDLE_MS (8.5 s) before the next burst (~10 s cadence, ~6 % average radio duty).
+static void scan_now(void) {
+    ble_npl_callout_stop(&scan_timer);
+    if(!synced||scanning||pending>=0||!peer_missing())return;
+    struct ble_gap_disc_params params={.itvl=160,.window=64,.passive=0,.filter_duplicates=1};
+    int rc=ble_gap_disc(own_type,SCAN_BURST_MS,&params,gap,NULL);
     if(rc)fail("Scan",rc);else scanning=true;
 }
-static void rescan(void) {if(scanning) {ble_gap_disc_cancel();scanning=false;}scan();}
+static void schedule_scan(void) {
+    ble_npl_callout_stop(&scan_timer);
+    if(!synced||scanning||pending>=0||!peer_missing())return;
+    ble_npl_callout_reset(&scan_timer,ble_npl_time_ms_to_ticks32(SCAN_IDLE_MS));
+}
+static void scan_timeout(struct ble_npl_event *ev) {(void)ev;scan_now();}
+static void rescan(void) {if(scanning) {ble_gap_disc_cancel();scanning=false;}scan_now();}
 typedef struct {unsigned op;} command_t;
 static QueueHandle_t commands;static struct ble_npl_event command_event;
 static void execute(struct ble_npl_event *ev) {
@@ -209,7 +224,7 @@ static void execute(struct ble_npl_event *ev) {
             peer_t *p=&peers[SCALE];
             if(p->ready)link(p,true);
             else if(p->connected) {requested_scale_restart=true;ble_gap_terminate(p->conn,BLE_ERR_REM_USER_CONN_TERM);}
-            scan();
+            scan_now();
         } else if(c.op==1) {
             if(!synced) {fail("BLE not synced",BLE_HS_ENOTSYNCED);continue;}
             wanted|=1u<<RS;
@@ -218,6 +233,7 @@ static void execute(struct ble_npl_event *ev) {
             wanted&=~(1u<<RS);
             if(pending==RS) {discard_rs_connect=true;ble_gap_conn_cancel();}
             if(peers[RS].connected) {peers[RS].closing=true;ble_gap_terminate(peers[RS].conn,BLE_ERR_REM_USER_CONN_TERM);}
+            if(!peer_missing()) {ble_npl_callout_stop(&scan_timer);if(scanning) {ble_gap_disc_cancel();scanning=false;}}
         }
     }
 }
@@ -228,6 +244,7 @@ void transport_drop_rs(void) {submit((command_t){.op=2});}
 static void sync_host(void) {int rc=ble_hs_util_ensure_addr(0);if(!rc)rc=ble_hs_id_infer_auto(0,&own_type);if(rc) {fail("BLE sync",rc);return;}synced=true;wifi_setup_synced(own_type);transport_find_scale();}
 static void reset_host(int reason) {
     wifi_setup_reset(reason);
+    ble_npl_callout_stop(&scan_timer);
     synced=false;scanning=false;pending=-1;
     for(unsigned i=0;i<PEERS;i++)if(peers[i].connected) {peers[i].connected=peers[i].ready=false;rs_stream_reset(&peers[i].stream);link(&peers[i],false);}
     fail("BLE host reset",reason);
@@ -236,5 +253,6 @@ static void host(void *arg) {nimble_port_run();nimble_port_freertos_deinit();}
 void transport_init(void) {
     commands=xQueueCreate(8,sizeof(command_t));configASSERT(commands);
     ESP_ERROR_CHECK(nimble_port_init());wifi_setup_register();ble_npl_event_init(&command_event,execute,NULL);
+    ble_npl_callout_init(&scan_timer,nimble_port_get_dflt_eventq(),scan_timeout,NULL);
     ble_hs_cfg.sync_cb=sync_host;ble_hs_cfg.reset_cb=reset_host;nimble_port_freertos_init(host);
 }

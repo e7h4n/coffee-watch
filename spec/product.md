@@ -68,23 +68,27 @@ TDS creates a report.
 
 ## Input and appearance
 
-Dark background, green accent, large values and restrained labels. Swipe or
-short Next cycles the brewer carousel; bottom name or short Select confirms.
-The carousel starts at the last confirmed brewer (persisted in NVS). On Ready,
-`-0.5g` / `+0.5g` touch targets, short Next / Select, and left/right swipe
-adjust the dose by 0.5 g. Hold Next 650 ms for Back; hold both keys 900 ms for
-Home, consuming short actions. Back from Ready returns to the brewer carousel;
-Back from Brew discards the brew and re-arms Ready; Back from Waiting TDS
-returns to Brew (or Home if the scale is off). Result pages turn by swipe or
-short Next.
+Pure black AMOLED background (`#000000`), green accent, large values and
+restrained labels; silent operation with audio alerts removed and codec/speaker
+power off. Swipe or short Next cycles the brewer carousel smoothly (~60 FPS);
+bottom name or short Select confirms. The carousel starts at the last confirmed
+brewer (persisted in NVS). On Ready, `-0.5g` / `+0.5g` touch targets, short Next
+/ Select, and left/right swipe adjust the dose by 0.5 g. Hold Next 650 ms for
+Back; hold both keys 900 ms for Home, consuming short actions. Back from Ready
+returns to the brewer carousel; Back from Brew discards the brew and re-arms
+Ready; Back from Waiting TDS returns to Brew (or Home if the scale is off).
+Result pages turn by swipe or short Next.
 
-## Idle shutdown
+## Power management and idle shutdown
 
-On every screen, 10 minutes without touch/button interaction or a state change
-powers off StopWatch through M5PM1. Page/session, brew phase, dose change,
-connection and interruption transitions restart the interval. Weight
-notifications, timer display updates, rendering and diagnostic status reads do
-not keep the device awake.
+Display brightness dims after 45 seconds of inactivity, except during active
+brewing and carousel transitions where it stays at full active brightness. Wi-Fi
+stays off during normal brewing and turns on only on demand for uploads, setup,
+or standalone firmware updates. On every screen, 10 minutes without touch/button
+interaction or a state change powers off StopWatch through M5PM1. Page/session,
+brew phase, dose change, connection and interruption transitions restart the
+interval. Weight notifications, timer display updates, rendering and diagnostic
+status reads do not keep the device awake.
 
 ## Scale power-off after settlement
 

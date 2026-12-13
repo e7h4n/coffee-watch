@@ -16,11 +16,15 @@ static constexpr const char *SETUP_LABEL="Wi-Fi setup";
 #endif
 static constexpr uint32_t BG=design::background,FG=design::foreground,MUTED=design::muted,ACCENT=design::accent,LINE=design::line,BUTTON=design::button;
 static uint32_t mix(uint32_t a,uint32_t b,unsigned alpha);
-static float enter=1.f,value_flash=0.f,breath=0.f;
+static float enter=1.f,value_flash=0.f;
 static int64_t entered_us=0,changed_us=0;
 static int previous_page=-1;
 static int32_t previous_value=0;
 static bool have_value=false;
+static bool brew_smooth_valid=false;
+static float brew_water_cg=0.f,brew_out_gps=0.f;
+static int64_t brew_tick_us=0;
+static unsigned brew_generation=0;
 static const char *names[]={"V60","Switch","AeroPress","Hoop"};
 static LGFX_Sprite *c;
 static const UiState *cu;
@@ -74,15 +78,25 @@ static uint32_t mix(uint32_t a,uint32_t b,unsigned alpha) {
 static void icon(unsigned id,float x,float y,float size,uint32_t color) {
     int left=(int)(x-size/2),top=(int)(y-size/2),n=(int)size;
     if(n<=0)return;
-    for(int dy=0;dy<n;dy++) {
-        int yy=top+dy;if(yy<0||yy>=354)continue;
-        unsigned sy=(unsigned)(dy*256/n);
-        for(int dx=0;dx<n;dx++) {
-            int xx=left+dx;if(xx<0||xx>=c->width())continue;
-            unsigned a=brewer_icons[id%4][sy*256+dx*256/n];
-            if(a)c->drawPixel(xx,yy,mix(BG,color,a));
+    int y0=std::max(0,top),y1=std::min(354,top+n);
+    int x0=std::max(0,left),x1=std::min((int)c->width(),left+n);
+    if(y0>=y1||x0>=x1)return;
+    uint32_t lut[256];
+    for(unsigned a=0;a<256;a++)lut[a]=mix(BG,color,a);
+    const uint8_t *src=brewer_icons[id%4];
+    uint32_t step=(256u<<16)/(unsigned)n;
+    c->startWrite();
+    for(int yy=y0;yy<y1;yy++) {
+        unsigned sy=(unsigned)(((uint32_t)(yy-top)*step)>>16);
+        if(sy>255)sy=255;
+        const uint8_t *row=src+sy*256;
+        uint32_t sx=(uint32_t)(x0-left)*step;
+        for(int xx=x0;xx<x1;xx++,sx+=step) {
+            unsigned a=row[sx>>16];
+            if(a)c->writePixel(xx,yy,lut[a]);
         }
     }
+    c->endWrite();
 }
 static bool has_curve() {probe_reading_t r;probe_trace_reading(&r);return r.brew_started&&!r.active&&r.count>0;}
 int ui_result_pages(const cw_flow_t &s) {
@@ -101,14 +115,35 @@ bool ui_tick(const cw_flow_t &s,const UiState &u,int64_t now) {
     if(!have_value||value!=previous_value) {previous_value=value;changed_us=now;have_value=true;}
     bool numeric=s.stage==CW_READY;
     value_flash=numeric?1-std::clamp((now-changed_us)/(float)design::motion::value_us,0.f,1.f):0;
-    breath=.5f-.5f*std::cos((now%design::motion::breath_us)*6.2831853f/design::motion::breath_us);
-    // Ready breathes and shows the live bed probe.
-    bool waiting=!s.interrupted&&s.stage==CW_READY;
-    // The brew chart follows the 10 Hz probe trace, independent of scale notifications.
-    static int64_t last_chart_us=0;
-    bool chart=!s.interrupted&&s.stage==CW_BREW&&now-last_chart_us>=100000;
-    if(chart)last_chart_us=now;
-    return enter<1||value_flash>0||waiting||chart;
+    // Ready is static (no breathing redraw loop); only repaint when the displayed 0.1 C bed temperature changes.
+    static bool ready_probe_valid=false;
+    static int ready_probe_dc=0;
+    bool probe_changed=false;
+    if(!u.home&&!u.wifi_setup&&!s.interrupted&&s.stage==CW_READY) {
+        probe_reading_t p;probe_trace_reading(&p);
+        int dc=p.valid?(int)std::lround(p.celsius*10.f):0;
+        if(p.valid!=ready_probe_valid||(p.valid&&dc!=ready_probe_dc)) {
+            ready_probe_valid=p.valid;ready_probe_dc=dc;probe_changed=true;
+        }
+    }
+    // Active brew renders smoothly at frame_us with display-only interpolation of live water/out metrics.
+    bool brewing=!u.home&&!u.wifi_setup&&!s.interrupted&&s.stage==CW_BREW;
+    if(brewing) {
+        float target_water=(float)cw_brew_water(&s);
+        float target_out=u.dual.out_valid?u.dual.out_gps:0.f;
+        if(!brew_smooth_valid||s.generation!=brew_generation||!s.live_valid) {
+            brew_water_cg=target_water;brew_out_gps=target_out;
+            brew_generation=s.generation;brew_smooth_valid=s.live_valid;brew_tick_us=now;
+        } else {
+            float dt=std::clamp((now-brew_tick_us)/1e6f,0.f,0.25f);brew_tick_us=now;
+            float alpha=1.f-std::exp(-dt/0.06f);
+            brew_water_cg=std::fabs(target_water-brew_water_cg)<2.f?target_water:brew_water_cg+(target_water-brew_water_cg)*alpha;
+            brew_out_gps=std::fabs(target_out-brew_out_gps)<0.02f?target_out:brew_out_gps+(target_out-brew_out_gps)*alpha;
+        }
+    } else {
+        brew_smooth_valid=false;
+    }
+    return enter<1||value_flash>0||probe_changed||brewing;
 }
 static uint32_t number_color() {return mix(FG,ACCENT,(unsigned)(value_flash*90));}
 // Analytic one-pixel coverage keeps capsule ends smooth at native resolution.
@@ -334,7 +369,7 @@ void ui_draw(const cw_flow_t &s,const UiState &u) {
     case CW_READY: {
         // Armed immediately after brewer selection: pour to start, or adjust dose by +/-0.5 g.
         text("Pour to start",234,124,design::type::body,MUTED);
-        text("Ready",234,190,design::type::ready,mix(FG,ACCENT,150+(unsigned)(breath*105)));
+        text("Ready",234,190,design::type::ready,ACCENT);
         text("Dose",150,266,design::type::label,MUTED);text("Bed",318,266,design::type::label,MUTED);
         snprintf(b,sizeof b,"%.1f",s.dose_cg/100.0);unit_value(b,"g",170,300,number_color());
         probe_value(336,300);
@@ -350,7 +385,7 @@ void ui_draw(const cw_flow_t &s,const UiState &u) {
     }
     case CW_BREW: {
         // Water leads, Ratio / Bed / Out follow, dual-channel chart and elapsed time at the bottom.
-        int32_t water=cw_brew_water(&s);
+        int32_t water=brew_smooth_valid?(int32_t)std::lround(brew_water_cg):cw_brew_water(&s);
         if(s.live_valid)fmt(222,124,design::type::hero,FG,"%.1f",water/100.0);else text("--",234,124,design::type::hero,MUTED);
         text("ml",344,142,design::type::body,MUTED,0,false,middle_left);
         bool ratio=s.brew_dose_valid&&s.brew_dose_cg>0;
@@ -361,7 +396,7 @@ void ui_draw(const cw_flow_t &s,const UiState &u) {
             snprintf(b,sizeof b,"%.1f",(double)now.celsius);text(b,242,228,34,FG,0,false,middle_right);
             c->fillSmoothCircle(249,219,3,MUTED);c->fillSmoothCircle(249,219,1,BG);text("C",254,233,18,MUTED,0,false,middle_left);
         } else text("--",234,228,34,MUTED);
-        if(u.dual.out_valid) {snprintf(b,sizeof b,"%.1f",(double)u.dual.out_gps);small_metric(b,"g/s",340,228,design::out_edge);}
+        if(u.dual.out_valid) {snprintf(b,sizeof b,"%.1f",(double)(brew_smooth_valid?brew_out_gps:u.dual.out_gps));small_metric(b,"g/s",340,228,design::out_edge);}
         else text("--",348,228,34,MUTED);
         uint32_t elapsed=trace_chart(88,380,264,334,true);
         time_text(elapsed,234,396,design::type::time);

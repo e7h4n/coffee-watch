@@ -1,5 +1,6 @@
 #include "firmware_update.h"
 #include "update_manifest.h"
+#include "wifi_setup.h"
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -289,9 +290,15 @@ static void worker(void *unused)
         um_manifest_t m = {0};
         response_t *r = heap_caps_calloc(1, sizeof(*r), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (!r) err = ESP_ERR_NO_MEM;
+        bool wifi_held = false;
         if (err == ESP_OK) {
             r->deadline = esp_timer_get_time() + 30000000LL;
-            err = clock_ready(r);
+            if (stopped(r)) err = ESP_ERR_TIMEOUT;
+            else {
+                wifi_held = true;
+                if (!wifi_setup_acquire(15000)) err = ESP_ERR_TIMEOUT;
+                else err = clock_ready(r);
+            }
             if (err == ESP_OK) err = manifest_fetch(&m, r);
             if (err == ESP_OK && stopped(r)) err = ESP_ERR_TIMEOUT;
         }
@@ -306,6 +313,7 @@ static void worker(void *unused)
             UNLOCK();
             if (command == 2) { r->deadline = esp_timer_get_time() + 300000000LL; err = download_image(&m, slot, r); }
         }
+        if (wifi_held) wifi_setup_release();
         free(r);
         esp_log_level_set("HTTP_CLIENT", previous_log_level);
         LOCK();

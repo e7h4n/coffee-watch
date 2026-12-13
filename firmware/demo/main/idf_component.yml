@@ -1,5 +1,4 @@
 dependencies:
-  espressif/esp_codec_dev: "1.5.4"
   eh_agent:
     git: https://github.com/esphub-ai/esphub-sdk.git
     version: 94e3d395cd7adfed3ecf75d0dc68c6826ba65bf5

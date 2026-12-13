@@ -10,9 +10,12 @@ centered at screen y=233. Bottom actions occupy y=354..465, with label center
 y=410. Both use visible glyph bounds for vertical centering, excluding font
 ascent/descent padding; these positions are shared tokens, not page offsets.
 
-Colors and typography live in `firmware/demo/main/design.h`. Background #141c18,
-foreground #e9eee8, secondary #8d9e93, accent #c9f27b, divider #334038, button
-#26352a. Accent identifies primary actions, results and relevant activity.
+Colors and typography live in `firmware/demo/main/design.h`. Background #000000
+(pure black for AMOLED power savings), foreground #e9eee8, secondary #8d9e93,
+accent #c9f27b, divider #334038, button #26352a. Accent identifies primary
+actions, results and relevant activity. Display brightness runs at 160 while
+active and dims to 24 after 45 seconds of inactivity, remaining at full active
+brightness during active brewing and carousel transitions.
 
 ## Typography
 
@@ -50,9 +53,11 @@ business state or reset the 10-minute idle timer. No other device is queried.
   elapsed portion. Both ends use analytic antialiasing at native resolution.
   Its progress comes exclusively from the notification-driven business window.
 - Connection, initialization and TDS waits use their text status without spinners.
-- Ready: subtly breathing text color; no outline, fabricated progress or countdown.
-  It arms itself, so `Pour to start` (26) sits above it at y=124, Ready (60) at
-  y=190, and Dose / Bed labels (22) at y=266 with 40px values at y=300.
+- Ready: static accent text; no outline, breathing animation, fabricated progress
+  or countdown. It arms itself, so `Pour to start` (26) sits above it at y=124,
+  Ready (60) at y=190, and Dose / Bed labels (22) at y=266 with 40px values at
+  y=300. Ready only redraws on state, dose, battery, or displayed 0.1 °C probe
+  changes.
 - Brew page (the scale display no longer shows added water, so the watch does):
   water as the 90px hero at (222,124) with `ml` (26) after it; Ratio and Bed
   labels (22) at y=194 over 40px values at y=228, the ratio in accent and the bed
@@ -62,8 +67,10 @@ business state or reset the 10-minute idle timer. No other device is queried.
   grid, minute grid, added-water steps (#223028 with a #55685c edge, scaled to
   max(300 ml, 1.15 × water)), a 3px accent curve and its end dot, with no axis,
   ml or time labels. Water changes with every notification while pouring, so it
-  never value-flashes. The chart and clock redraw at the 10 Hz trace rate and there
-  is no bottom action while brewing.
+  never value-flashes. While actively brewing, the display refreshes at ~60 FPS
+  with display-only exponential smoothing on the displayed water and outflow
+  numbers between scale packets (settled and recorded values always use exact
+  unsmoothed measurements), and there is no bottom action while brewing.
 - Stopped brew (revisited after the dripper lift): the same water and ratio,
   Dose instead of Bed, the frozen brew time in accent at y=296, and Continue as the
   bottom action; no chart.
@@ -95,15 +102,17 @@ business state or reset the 10-minute idle timer. No other device is queried.
 
 ## Motion
 
-Rendering is capped at about 30 FPS, not a guarantee of measured throughput.
-Animations request redraws only while active; all clocks are display-only.
+Rendering targets ~60 FPS (`16 ms` frame budget) during active brewing, brewer
+carousel transitions, and page entries; idle screens only redraw on actual
+state, temperature, or 1 Hz battery changes. Animations request redraws only
+while active; all clocks are display-only.
 
 | Motion | Duration | Behavior |
 | --- | --- | --- |
 | Page entry | 240ms | Cubic ease-out, text fades in and rises 12px |
 | Value change | 180ms | Brief accent tint; exact number changes immediately |
-| Carousel | 380ms | Cubic ease-out movement and scaling |
-| Ready breathing | 2400ms | Subtle text-color cycle |
+| Carousel | 340ms | Cubic ease-out movement and scaling at ~60 FPS |
+| Active brew | ~60 FPS | Smooth live chart/clock and display-only visual smoothing between scale packets |
 
 No animation delays commands, completes operations, creates measurements, or
 changes the idle timer. Stability windows use real notifications only. An

@@ -24,7 +24,8 @@ typedef int *SemaphoreHandle_t;
 static int mutex, lock, creates, frees, callbacks;
 static bool send_failure, inspect_send, inspect_cleanup, callback_reentry;
 static bool inspect_recovery, color_failure;
-static unsigned sends, erases;
+static unsigned sends, erases, wifi_acquires;
+static int wifi_leases;
 static const char *last_error;
 static void *owned_trace;
 static jmp_buf worker_exit;
@@ -125,6 +126,8 @@ static const char *upload_error(int result,const char *a,const char *b,const cha
 typedef struct {bool start;} esp_sntp_config_t;
 #define ESP_NETIF_SNTP_DEFAULT_CONFIG(s) ((esp_sntp_config_t){.start=true})
 static int esp_netif_sntp_init(const esp_sntp_config_t *c) {assert(!c->start);return ESP_OK;}
+static bool wifi_setup_acquire(uint32_t timeout_ms) {(void)timeout_ms;assert(!mutex);wifi_acquires++;wifi_leases++;return true;}
+static void wifi_setup_release(void) {assert(!mutex&&wifi_leases>0);wifi_leases--;}
 static void dropbox_task(void *arg);
 #include "production_functions.inc"
 
@@ -135,7 +138,7 @@ static cw_trace_snapshot_t *trace(void) {
 }
 static void reset(void) {
     assert(!mutex);clear_record();assert(!owned_trace);
-    queued=0;callbacks=frees=0;sends=erases=0;last_error=NULL;
+    queued=0;callbacks=frees=0;sends=erases=wifi_acquires=0;wifi_leases=0;last_error=NULL;
     send_failure=inspect_send=inspect_cleanup=callback_reentry=inspect_recovery=color_failure=false;
     admission=&mutex;commands=queue;maintenance=false;task_entry=NULL;
     atomic_store(&admission_ready,true);atomic_store(&pending,0);
@@ -151,6 +154,7 @@ static void drain_worker(void) {
     assert(!mutex&&queued==0&&atomic_load(&pending)==0);
 }
 static void assert_idle(void) {
+    assert(wifi_leases==0);
     assert(atomic_load(&pending)==0&&!dropbox_setup_busy()&&!dropbox_setup_unsaved());
     assert(dropbox_setup_maintenance_begin());assert(!dropbox_setup_maintenance_begin());
     dropbox_setup_maintenance_end();
@@ -205,8 +209,9 @@ int main(void) {
     reset();assert(dropbox_setup_record(&brew,trace()));assert(dropbox_setup_color(&color));
     cw_dropbox_command_t revoke={.op=2}; // revoke is intentionally refused with queued work
     assert(!dropbox_setup_submit(&revoke));atomic_fetch_add(&revision,1);
-    inspect_cleanup=true;callback_reentry=true;drain_worker();assert(frees==1);assert_idle();
-    reset();assert(dropbox_setup_record(&brew,trace()));inspect_cleanup=true;drain_worker();assert(frees==1);assert_idle();
+    // Two stale items skip Wi-Fi acquire; only the callback-reentered op=3 acquires once.
+    inspect_cleanup=true;callback_reentry=true;drain_worker();assert(frees==1&&wifi_acquires==1);assert_idle();
+    reset();assert(dropbox_setup_record(&brew,trace()));inspect_cleanup=true;drain_worker();assert(frees==1&&wifi_acquires==1);assert_idle();
 
     // Retained state is never read while pending > 0. The actual worker leaves a
     // failed recovery slot alive after cleanup; maintenance must not discard it.

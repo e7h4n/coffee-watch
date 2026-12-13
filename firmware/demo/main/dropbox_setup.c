@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "dropbox_setup.h"
+#include "wifi_setup.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -137,13 +138,8 @@ static bool text_field(cJSON *json,const char *key,char *out,size_t size) {
 }
 static bool clock_ready(void) {
     if(time(NULL)>1735689600)return true;
-#if CONFIG_CW_LAUNCHER_APP
-    // The managed network task starts SNTP on the first IP. Wait for its clock without reinitializing it.
-    for (int i=0; i<30 && time(NULL)<=1735689600; ++i) vTaskDelay(pdMS_TO_TICKS(500));
-    return time(NULL)>1735689600;
-#else
+    if(!wifi_setup_connected())return false;
     esp_netif_sntp_start();return esp_netif_sntp_sync_wait(pdMS_TO_TICKS(15000))==ESP_OK&&time(NULL)>1735689600;
-#endif
 }
 static int http(const char *url,const char *body,size_t length,const char *type,bool authorized,const char *api_arg) {
     mbedtls_platform_zeroize(response,sizeof response);
@@ -487,6 +483,9 @@ static void dropbox_task(void *arg) {
     queued_command_t item;
     for(;;) {
         if(xQueueReceive(commands,&item,portMAX_DELAY)!=pdTRUE)continue;
+        bool stale=(item.color||item.brew)&&item.revision!=atomic_load(&revision);
+        bool need_wifi=!stale&&(item.color||item.brew||item.command.op==1||item.command.op==3||item.command.op==4);
+        if(need_wifi)(void)wifi_setup_acquire(15000);
         if(item.color) {
             if(item.revision!=atomic_load(&revision))color_status(&item.color_record,CW_RECORD_FAILED,NULL,"authorization_changed");
             else {active_revision=item.revision;wipe_session();upload_color(&item.color_record);}
@@ -509,6 +508,7 @@ static void dropbox_task(void *arg) {
             if(command.op==4)run_diagnostic();
             mbedtls_platform_zeroize(&command,sizeof command);
         }
+        if(need_wifi)wifi_setup_release();
         mbedtls_platform_zeroize(&item,sizeof item);wipe_session();mbedtls_platform_zeroize(&account,sizeof account);
         finish_work();
     }
@@ -517,9 +517,7 @@ void dropbox_setup_init(void) {
     admission=xSemaphoreCreateMutex();configASSERT(admission);
     commands=xQueueCreate(8,sizeof(queued_command_t));configASSERT(commands);
     reserve_work(); // Prevent maintenance from overlapping worker initialization.
-#if !CONFIG_CW_LAUNCHER_APP
     esp_sntp_config_t config=ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");config.start=false;ESP_ERROR_CHECK(esp_netif_sntp_init(&config));
-#endif
     configASSERT(xTaskCreate(dropbox_task,"dropbox",12288,NULL,3,NULL)==pdPASS);
     atomic_store(&admission_ready,true);
 }

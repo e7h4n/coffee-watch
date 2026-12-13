@@ -3,7 +3,11 @@
 Supported baseline: Timemore Black Mirror 2 (TES008) dual-sensor scale and
 DiFluid RS v002-005. Transport is NimBLE central with two peers: the Black
 Mirror 2 is matched by advertised name, and DiFluid RS targets the verified
-address configured in `transport.c`.
+address configured in `transport.c`. To conserve battery, scanning runs in
+bounded 1.5 s bursts every 10 s (1.5 s active scan / 8.5 s idle, ~6% average
+radio duty) only while a wanted peer is missing, with an immediate burst on
+boot, entering Waiting TDS, or disconnect, and stops immediately once all
+wanted peers are connected.
 
 ## Timemore Black Mirror 2 (TES008)
 

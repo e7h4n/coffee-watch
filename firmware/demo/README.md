@@ -73,16 +73,21 @@ RS targets the verified peer address in `transport.c`.
 
 ## Development console
 
-`status`, `scales`, `probe`, `beep`, `screen`, `home`, `next`, `select`,
+`status`, `scales`, `probe`, `screen`, `home`, `next`, `select`,
 `dose+`, `dose-`, `back`, `mode`, `open brew`, `open color`, `netstatus`,
 `dropbox status`, `dropbox check`, `dropbox test`, `record status`,
 `record backups`, and `update status`.
 
-## Idle shutdown
+## Power management
 
-On every screen, 10 minutes without touch/button interaction or a state change
-powers off StopWatch through M5PM1. Weight notifications, timer display updates,
-rendering and diagnostic reads do not keep the device awake.
+The AMOLED background is pure black (`#000000`), display brightness dims after
+45 seconds of inactivity (staying bright while actively brewing or animating),
+audio hardware remains powered off, BLE scans in bounded 1.5 s bursts every
+10 s when a peer is missing, and Wi-Fi stays off until needed for uploads,
+setup, or standalone OTA. On every screen, 10 minutes without touch/button
+interaction or a state change powers off StopWatch through M5PM1. Weight
+notifications, timer display updates, rendering and diagnostic reads do not keep
+the device awake.
 
 ## Shared visuals, fonts, battery and Wi-Fi
 
