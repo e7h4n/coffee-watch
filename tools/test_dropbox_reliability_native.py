@@ -66,12 +66,12 @@ class DropboxReliabilityTests(unittest.TestCase):
                    '-DMBEDTLS_CONFIG_FILE="native_config.h"', '-I', str(tmp),
                    '-I', str(idf / 'components/json/cJSON'), '-I', str(mbed / 'include'),
                    '-I', str(root / 'firmware/demo/main')]
-            for part in ['brew_record', 'brew_trace', 'coffee_flow', 'bookoo', 'difluid_rs', 'dropbox_config', 'roast_color']:
+            for part in ['brew_record', 'brew_trace', 'coffee_flow', 'difluid_rs', 'dropbox_config', 'roast_color']:
                 cmd += ['-I', str(components / part / 'include')]
             cmd += [str(root / 'tools/dropbox_reliability_harness.c'),
                     str(idf / 'components/json/cJSON/cJSON.c'), str(mbed / 'library/sha256.c')]
             for part, files in [('brew_record', ['brew_record']), ('brew_trace', ['brew_trace']),
-                                ('coffee_flow', ['coffee_flow', 'pour', 'duo']), ('bookoo', ['bookoo'])]:
+                                ('coffee_flow', ['coffee_flow', 'pour', 'duo'])]:
                 cmd += [str(components / part / (f + '.c')) for f in files]
             cmd += ['-lm', '-o', str(tmp / 'test')]
             # Opt-in sanitizer checks work on native hosts with ASan support.

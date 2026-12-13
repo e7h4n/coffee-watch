@@ -1,54 +1,45 @@
 # Acceptance checklist
 
-- [ ] Scale connects without RS; all four brewers can be selected by swipe/Next.
+- [ ] Timemore Black Mirror 2 connects by advertised name without RS; all four
+      brewers can be selected by swipe/Next.
 - [ ] Bottom press/release and Select agree; dragging out cancels.
-- [ ] Brewer confirmation requires Ratio mode and tares once; in the Auto submode it
-      first exits a scale left in Ready or the previous result.
-- [ ] Empty-server capture starts automatically after initialization, >10g and stable 5 seconds.
-- [ ] Saved dose before startup is read without resaving during preparation.
-- [ ] Preparation has no Start: with the dose known it shows Ready by itself, without
-      a scale command; without a dose it never arms.
-- [ ] Pouring hot water on the bed probe starts brewing; water poured before the
-      trigger is counted and the timer starts at the weight onset.
-- [ ] A warm hand, stirring and valve opening never start or stop a brew; a rinse
-      false start is discarded by Back and Ready re-arms; the scale's Auto key
-      interrupts it.
-- [ ] Lifting the dripper freezes water/time/dose; with the server left on the
-      scale, a stable second produces beverage mass minus the empty server.
-- [ ] Missing packets, drift and disconnect cannot advance stability.
+- [ ] Confirming a brewer enters Ready directly without empty-server capture or
+      GATT writes to the scale.
+- [ ] Ready displays the persisted watch dose (default 15.0 g); `-0.5g` / `+0.5g`
+      touch buttons, short Next/Select, and swipe adjust the dose in 0.5 g steps
+      within 1.0–100.0 g.
+- [ ] Pouring starts brewing automatically (bed-probe heat + weight rise, or
+      weight-only without a recent probe reading) and persists the dose to NVS
+      so the next reboot restores it.
+- [ ] Total vs. cup channels are identified automatically regardless of wire
+      channel order; a warm hand, stirring, or valve opening never starts or
+      stops a brew; Back discards a rinse false start and re-arms Ready.
+- [ ] Lifting the dripper ends the brew at the observed drop timestamp and
+      advances directly to Waiting TDS with the cup channel's beverage mass.
+- [ ] Lifting the server (both channels falling together) never ends the brew;
+      after dripper lift, late drips raise beverage until server lift freezes it
+      and pouring ≥3 g resumes the brew.
+- [ ] Slow-drip advisory chirp triggers on quiet 0.1–0.2 g cup steps ≥1 s apart
+      and never ends the brew.
 - [ ] Weight/ml and calculation inputs have one decimal, correctly rounded.
 - [ ] Only a fresh normal RS result after Waiting TDS produces the report.
-- [ ] Numerical report and chart use identical calculated values.
+- [ ] Numerical report and chart use identical calculated values; Switch and
+      AeroPress use immersion extraction, V60 and Hoop use beverage extraction.
 - [ ] Result pages advance every 5 seconds; swipe/Next turns and restarts the
-      interval; the curve page matches the uploaded trace CSV.
-- [ ] After a reboot or Home the carousel starts at the last confirmed brewer.
-- [ ] Switch and AeroPress report immersion extraction from added water; V60 and
-      Hoop report beverage-based extraction.
+      interval; the curve page matches the uploaded dual-channel trace CSV
+      (`t_ms,weight_g,probe_c,out_g`) and the record has `scales: 2`.
+- [ ] After a reboot or Home the carousel starts at the last confirmed brewer
+      and Ready starts at the last poured dose.
 - [ ] Back/long Home work; key chords consume short presses.
+- [ ] Losing the scale before the pour returns Home; mid-brew interrupts; after
+      entering Waiting TDS, scale power-off does not interrupt RS or the report.
 - [ ] Reconnect never resumes an interrupted brew automatically.
-- [ ] Serial `probe` reads about 3.0 V on G8 at room temperature and a falling
-      G8 voltage with rising probe temperature; 90 °C water reads 88–92 °C.
-- [ ] Start → pour → Stop produces `brew-<id>-trace.csv` at 10 Hz, `t_ms` 0 at
-      the pour, and the record's `probe_trace` points to it.
-- [ ] Boot shows Home; the scale connecting opens the brewer carousel, attaching
-      the RoastWatch color sensor opens roast color, whichever is first.
-- [ ] Holding both keys 900 ms on any brew or color page returns Home; a still
-      connected device is a lit tile and a tap opens it; Wi-Fi setup works from Home.
-- [ ] Color mode warms up for 60 s; lifted (glass installed) reads below 28000 and
-      the darkest sample above 30000 in `stream`.
-- [ ] Each placement records one reading after 2 stable seconds; staying on the
-      sample adds none; three placements show the mean, readings and SD.
-- [ ] With Wi-Fi and Dropbox set up in the brew assistant, every color reading
-      updates `/roast-color-<id>.json` (status `complete` after the third) and the
-      watch shows `Dropbox: saved`.
-- [ ] Baking-soda calibration ends near 230 (within one LED step), survives a reboot, and Cancel or a
-      failure keeps the previous LED level.
-- [ ] With BOOKOO and CK811 connected, choosing a brewer goes to Ready without an
-      empty server; connecting the CK811 during empty-server capture does the same.
-- [ ] Losing a scale before the pour returns to the carousel (Home with none left).
-- [ ] Two-scale Switch: the steep never ends the brew, Out shows the drain and the
-      brew ends by itself when dripping stops; pouring again before the TDS resumes it.
-- [ ] Two-scale trace CSV has `out_g`; the record has `scales: 2` and the drain start.
+- [ ] Serial `probe` reads about 3.0 V on G8 at room temperature; 90 °C water
+      reads 88–92 °C.
+- [ ] Boot shows Home; Black Mirror 2 connecting opens the brewer carousel,
+      attaching the RoastWatch color sensor opens roast color, whichever is first.
+- [ ] Color mode warm-up, 3-reading group, Dropbox upload, and baking-soda
+      calibration continue to pass.
 
 Automated checks run with `python3 -m unittest discover -s tools -v`.
 Physical checks are a checklist, not an assertion that every release passed them.

@@ -10,14 +10,14 @@ bool cw_record_event(cw_record_tracker_t *t,cw_stage_t before,const cw_flow_t *f
         memset(&t->record,0,sizeof t->record);t->sequence++;
         snprintf(t->record.id,sizeof t->record.id,"%s-%08x",t->session,t->sequence);
     }
-    bool draft=(before==CW_BEVERAGE||(before==CW_BREW&&f->dual))&&f->stage==CW_TDS,complete=before==CW_TDS&&f->stage==CW_REPORT;
+    bool draft=before==CW_BREW&&f->stage==CW_TDS,complete=before==CW_TDS&&f->stage==CW_REPORT;
     if((complete&&!f->tds_valid)||(!draft&&!complete)||!t->record.id[0]||f->interrupted||!f->beverage_valid||!f->result_valid||!f->result.dose_valid||!f->result.water_valid||f->result.dose_cg<=0)return false;
     cw_brew_record_t *r=&t->record;
     if(!r->revision)r->captured_us=us;
     r->revision++;r->brewer=f->brewer;r->dose_cg=cw_mass_cg(f->result.dose_cg);r->water_cg=cw_mass_cg(f->result.water_cg);
-    r->beverage_cg=cw_mass_cg(f->beverage_cg);r->empty_cg=cw_mass_cg(f->empty_cg);r->elapsed_ms=f->result.elapsed_ms;r->complete=complete&&f->tds_valid;
-    r->scales=f->dual?2:1;r->drain_valid=f->dual&&f->duo.open_valid&&f->duo.open_us>=f->onset_us;
-    r->drain_start_ms=r->drain_valid?(uint32_t)((f->duo.open_us-f->onset_us)/1000):0;r->peak_out_cgps=f->dual?f->duo.peak_cgps:0;
+    r->beverage_cg=cw_mass_cg(f->beverage_cg);r->empty_cg=0;r->elapsed_ms=f->result.elapsed_ms;r->complete=complete&&f->tds_valid;
+    r->scales=2;r->drain_valid=f->duo.open_valid&&f->duo.open_us>=f->onset_us;
+    r->drain_start_ms=r->drain_valid?(uint32_t)((f->duo.open_us-f->onset_us)/1000):0;r->peak_out_cgps=f->duo.peak_cgps;
     r->tds=r->complete?f->tds:0;r->temperature=r->complete?f->temperature:0;r->refraction=r->complete?f->refraction:0;r->extraction=r->complete?f->extraction:0;
     *out=*r;return true;
 }

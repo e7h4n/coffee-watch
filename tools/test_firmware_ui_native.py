@@ -1,4 +1,4 @@
-"""Exercise Home input routing and the startup health gate."""
+"""Exercise Home & Ready dose input routing and the startup health gate."""
 import pathlib
 import subprocess
 import tempfile
@@ -8,23 +8,28 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 class HomeInput(unittest.TestCase):
-    def test_home_touch_targets(self):
+    def test_home_and_ready_touch_targets(self):
         ui = (ROOT / "firmware/demo/main/ui.cpp").read_text()
         handlers = ui[ui.index("bool ui_enabled("):ui.index("// Probe temperature curve")]
         header = (ROOT / "firmware/demo/main/ui.h").read_text()
-        actions = header[header.index("enum {UI_HOME_WIFI"):].split(";", 1)[0] + ";"
+        actions = (
+            header[header.index("enum {UI_HOME_WIFI"):].split(";", 1)[0] + ";\n"
+            + header[header.index("enum {UI_DOSE_DOWN"):].split(";", 1)[0] + ";"
+        )
         fixture = """
 #include <cassert>
-enum {CW_HOME,CW_BREWER,CW_EMPTY,CW_BREW};
+#include <cstdint>
+enum {CW_HOME,CW_BREWER,CW_READY,CW_BREW,CW_TDS,CW_REPORT};
+#define CW_DOSE_MIN_CG 100
+#define CW_DOSE_MAX_CG 10000
 #include "design.h"
 struct UiState {
     bool home=true, wifi_setup=false, home_scale=true, home_color=true;
 };
 struct cw_flow_t {
     int stage=CW_HOME;
-    bool scale_ready=false, interrupted=false, initial_step=false;
-    bool write_pending=false, result_valid=false;
-    struct { bool active=false; } stable;
+    bool scale_ready=false, interrupted=false;
+    int32_t dose_cg=1500;
 };
 """
         checks = """
@@ -44,6 +49,21 @@ int main() {
     assert(ui_hit(flow,130,410,&ui)==0); // Outside compact Close
     assert(ui_hit(flow,234,410,&ui)==1);
     assert(ui_enabled(flow,1,&ui)); // Physical Select
+    // Ready screen: split -0.5 g / +0.5 g bottom targets and bounds.
+    ui.home=false;
+    ui.wifi_setup=false;
+    flow.stage=CW_READY;
+    flow.scale_ready=true;
+    flow.dose_cg=1500;
+    assert(ui_hit(flow,234,200,&ui)==0);
+    assert(ui_hit(flow,154,396,&ui)==UI_DOSE_DOWN);
+    assert(ui_hit(flow,314,396,&ui)==UI_DOSE_UP);
+    flow.dose_cg=CW_DOSE_MIN_CG;
+    assert(ui_hit(flow,154,396,&ui)==0);
+    assert(ui_hit(flow,314,396,&ui)==UI_DOSE_UP);
+    flow.dose_cg=CW_DOSE_MAX_CG;
+    assert(ui_hit(flow,154,396,&ui)==UI_DOSE_DOWN);
+    assert(ui_hit(flow,314,396,&ui)==0);
 }
 """
         with tempfile.TemporaryDirectory() as tmp:

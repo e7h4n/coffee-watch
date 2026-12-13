@@ -97,9 +97,9 @@ bool ui_tick(const cw_flow_t &s,const UiState &u,int64_t now) {
     if(page!=previous_page) {previous_page=page;entered_us=now;have_value=false;}
     enter=std::clamp((now-entered_us)/(float)design::motion::enter_us,0.f,1.f);
     enter=1-std::pow(1-enter,3);
-    int32_t value=s.stage==CW_BEVERAGE?cw_beverage_weight(&s):s.live_cg;
+    int32_t value=s.dose_cg;
     if(!have_value||value!=previous_value) {previous_value=value;changed_us=now;have_value=true;}
-    bool numeric=s.stage==CW_EMPTY||s.stage==CW_PREP||s.stage==CW_BEVERAGE;
+    bool numeric=s.stage==CW_READY;
     value_flash=numeric?1-std::clamp((now-changed_us)/(float)design::motion::value_us,0.f,1.f):0;
     breath=.5f-.5f*std::cos((now%design::motion::breath_us)*6.2831853f/design::motion::breath_us);
     // Ready breathes and shows the live bed probe.
@@ -138,13 +138,8 @@ bool ui_enabled(const cw_flow_t &s,int action,const UiState *u) {
     if(u&&u->home&&!u->wifi_setup)return action==UI_HOME_WIFI||(action==UI_HOME_BREW&&u->home_scale)||(action==UI_HOME_COLOR&&u->home_color);
     if((u&&u->wifi_setup)||s.stage==CW_HOME||(!s.scale_ready&&s.stage==CW_BREWER))return action==1;
     if(s.interrupted||!s.scale_ready)return false;
-    if(action==1) {
-        if(s.stage==CW_BREWER)return true;
-        if(s.stage==CW_EMPTY)return !s.initial_step&&!s.stable.active&&!s.write_pending;
-        // Brewing has no Stop action: lifting the dripper ends the brew.
-        // A brew revisited after Stop keeps a Continue action back to beverage weighing.
-        if(s.stage==CW_BREW)return s.result_valid&&!s.write_pending;
-    }
+    if(s.stage==CW_BREWER)return action==1;
+    if(s.stage==CW_READY)return (action==UI_DOSE_DOWN&&s.dose_cg>CW_DOSE_MIN_CG)||(action==UI_DOSE_UP&&s.dose_cg<CW_DOSE_MAX_CG);
     return false;
 }
 int ui_hit(const cw_flow_t &s,int x,int y,const UiState *u) {
@@ -156,6 +151,11 @@ int ui_hit(const cw_flow_t &s,int x,int y,const UiState *u) {
     if(u&&u->home) {
         int hit=y>=design::button_top?UI_HOME_WIFI:(x>=74&&x<394&&y>=160&&y<232)?UI_HOME_BREW:(x>=74&&x<394&&y>=248&&y<320)?UI_HOME_COLOR:0;
         return hit&&ui_enabled(s,hit,u)?hit:0;
+    }
+    if(s.stage==CW_READY) {
+        if(y<design::button_top)return 0;
+        int hit=x<design::center_x?UI_DOSE_DOWN:UI_DOSE_UP;
+        return ui_enabled(s,hit,u)?hit:0;
     }
     return y>=design::button_top&&ui_enabled(s,1,u)?1:0;
 }
@@ -316,8 +316,6 @@ void ui_draw(const cw_flow_t &s,const UiState &u) {
         text("Hold both to restart",234,303,19,ACCENT);return;
     }
     if(!s.scale_ready&&s.stage!=CW_REPORT&&s.stage!=CW_TDS) {
-        // The second scale alone cannot brew: the stored dose comes from BOOKOO.
-        if(s.aux_ready) {text("Connect BOOKOO",design::center_x,design::center_y,design::type::status,FG,0,true);text("Dose comes from BOOKOO",234,290,18,MUTED);bottom(SETUP_LABEL,true,u.held==1);return;}
         text("Connect scale",design::center_x,design::center_y,design::type::status,FG,0,true);bottom(SETUP_LABEL,true,u.held==1);if(s.error[0])text(s.error,234,290,18,MUTED);return;
     }
     char b[64];
@@ -333,71 +331,40 @@ void ui_draw(const cw_flow_t &s,const UiState &u) {
             }
         } else {icon((s.brewer+3)%4,31,215,80,MUTED);icon(s.brewer,234,215,270,ACCENT);icon((s.brewer+1)%4,437,215,80,MUTED);}
         bottom(names[s.brewer],!u.carousel_dir,u.held==1);break;
-    case CW_EMPTY:case CW_BEVERAGE: {
-        bool empty=s.stage==CW_EMPTY;
-        int32_t weight=empty?s.live_cg:cw_beverage_weight(&s);
-        const char *caption=empty?(s.initial_step?"Preparing scale":(s.stable.active?"Empty server":"Place empty server")):
-            (s.stable.active?"Beverage weight":s.bookoo_auto?"Lift server off scale":"Keep server on scale");
-        if(s.stable.active)stability_bar(s.stable.progress);
-        text(caption,234,146,design::type::body,MUTED);
-        if(s.live_valid&&(empty||weight>0))fmt(225,236,design::type::hero,number_color(),"%.1f",weight/100.0);
-        else text("--",234,236,design::type::hero,MUTED);
-        text("g",360,254,25,MUTED);
-        if(empty&&!s.initial_step&&!s.stable.active)bottom("Reset",ui_enabled(s,1),u.held==1);
-        break;
-    }
-    case CW_PREP:
-        if(s.live_valid)fmt(225,228,design::type::hero,number_color(),"%.1f",s.live_cg/100.0);else text("--",234,228,design::type::hero,MUTED);
-        text("g",360,249,25,MUTED);
-        // Ready arms itself once the dose is known; without it the brew cannot start.
-        text("Save dose on scale",234,146,design::type::body,MUTED);break;
-    case CW_READY:
-        // Armed by itself: no Start action. Dose and probe confirm the brew can start.
-        text(cw_bookoo_auto_available(&s)?"Press Start on BOOKOO":
-            !s.dual&&!s.bookoo_auto&&s.probe_observed&&!s.probe_valid&&!s.scale_auto_mode?"Use Ratio + Auto":"Pour to start",
-            234,124,design::type::body,MUTED);
+    case CW_READY: {
+        // Armed immediately after brewer selection: pour to start, or adjust dose by +/-0.5 g.
+        text("Pour to start",234,124,design::type::body,MUTED);
         text("Ready",234,190,design::type::ready,mix(FG,ACCENT,150+(unsigned)(breath*105)));
         text("Dose",150,266,design::type::label,MUTED);text("Bed",318,266,design::type::label,MUTED);
-        snprintf(b,sizeof b,"%.1f",s.scale.dose_cg/100.0);unit_value(b,"g",170,300);
+        snprintf(b,sizeof b,"%.1f",s.dose_cg/100.0);unit_value(b,"g",170,300,number_color());
         probe_value(336,300);
-        if(u.dual.scales>=2)text("2 scales",234,66,18,MUTED);
+        bool down_on=ui_enabled(s,UI_DOSE_DOWN,&u),up_on=ui_enabled(s,UI_DOSE_UP,&u);
+        bool down_held=down_on&&u.held==UI_DOSE_DOWN,up_held=up_on&&u.held==UI_DOSE_UP;
+        c->fillRect(0,design::button_top,design::center_x,design::button_height,down_held?ACCENT:BUTTON);
+        c->fillRect(design::center_x,design::button_top,c->width()-design::center_x,design::button_height,up_held?ACCENT:BUTTON);
+        c->drawFastHLine(0,design::button_top,c->width(),LINE);
+        c->drawFastVLine(design::center_x,design::button_top,design::button_height,LINE);
+        text("-0.5g",154,396,30,down_held?BG:(down_on?ACCENT:MUTED),0,true);
+        text("+0.5g",314,396,30,up_held?BG:(up_on?ACCENT:MUTED),0,true);
         break;
+    }
     case CW_BREW: {
-        // Water leads, ratio and bed temperature follow, the clock uses the free bottom.
-        // Water changes every notification while pouring, so it never value-flashes.
-        bool stopped=s.result_valid;
-        int32_t water=stopped?s.result.water_cg:cw_brew_water(&s);
-        if(stopped||s.live_valid)fmt(222,124,design::type::hero,FG,"%.1f",water/100.0);else text("--",234,124,design::type::hero,MUTED);
+        // Water leads, Ratio / Bed / Out follow, dual-channel chart and elapsed time at the bottom.
+        int32_t water=cw_brew_water(&s);
+        if(s.live_valid)fmt(222,124,design::type::hero,FG,"%.1f",water/100.0);else text("--",234,124,design::type::hero,MUTED);
         text("ml",344,142,design::type::body,MUTED,0,false,middle_left);
         bool ratio=s.brew_dose_valid&&s.brew_dose_cg>0;
-        if(!stopped&&u.dual.active) {
-            // Two scales: Ratio, bed temperature and the cup scale's drip (out) flow.
-            text("2 scales",234,66,18,MUTED);
-            text("Ratio",120,194,design::type::label,MUTED);text("Bed",234,194,design::type::label,MUTED);text("Out",348,194,design::type::label,MUTED);
-            if(ratio)fmt(120,228,34,ACCENT,"1:%.1f",(double)water/s.brew_dose_cg);else text("1:--",120,228,34,MUTED);
-            probe_reading_t now;probe_trace_reading(&now);
-            if(now.valid) {
-                snprintf(b,sizeof b,"%.1f",(double)now.celsius);text(b,242,228,34,FG,0,false,middle_right);
-                c->fillSmoothCircle(249,219,3,MUTED);c->fillSmoothCircle(249,219,1,BG);text("C",254,233,18,MUTED,0,false,middle_left);
-            } else text("--",234,228,34,MUTED);
-            if(u.dual.out_valid) {snprintf(b,sizeof b,"%.1f",(double)u.dual.out_gps);small_metric(b,"g/s",340,228,design::out_edge);}
-            else text("--",348,228,34,MUTED);
-            uint32_t elapsed=trace_chart(88,380,264,334,true);
-            time_text(elapsed,234,396,design::type::time);
-            break;
-        }
-        text("Ratio",150,194,design::type::label,MUTED);text(stopped?"Dose":"Bed",318,194,design::type::label,MUTED);
-        if(ratio)fmt(150,228,40,ACCENT,"1:%.1f",(double)water/s.brew_dose_cg);
-        else text("1:--",150,228,40,MUTED);
-        if(stopped) {
-            snprintf(b,sizeof b,"%.1f",s.result.dose_cg/100.0);unit_value(b,"g",338,228);
-            time_text(s.result.elapsed_ms,234,296,design::type::time,ACCENT);
-            bottom("Continue",ui_enabled(s,1),u.held==1);
-        } else {
-            probe_value(336,228);
-            uint32_t elapsed=trace_chart(88,380,264,334,true);
-            time_text(s.bookoo_auto?s.scale.elapsed_ms:elapsed,234,396,design::type::time);
-        }
+        text("Ratio",120,194,design::type::label,MUTED);text("Bed",234,194,design::type::label,MUTED);text("Out",348,194,design::type::label,MUTED);
+        if(ratio)fmt(120,228,34,ACCENT,"1:%.1f",(double)water/s.brew_dose_cg);else text("1:--",120,228,34,MUTED);
+        probe_reading_t now;probe_trace_reading(&now);
+        if(now.valid) {
+            snprintf(b,sizeof b,"%.1f",(double)now.celsius);text(b,242,228,34,FG,0,false,middle_right);
+            c->fillSmoothCircle(249,219,3,MUTED);c->fillSmoothCircle(249,219,1,BG);text("C",254,233,18,MUTED,0,false,middle_left);
+        } else text("--",234,228,34,MUTED);
+        if(u.dual.out_valid) {snprintf(b,sizeof b,"%.1f",(double)u.dual.out_gps);small_metric(b,"g/s",340,228,design::out_edge);}
+        else text("--",348,228,34,MUTED);
+        uint32_t elapsed=trace_chart(88,380,264,334,true);
+        time_text(elapsed,234,396,design::type::time);
         break;
     }
     case CW_TDS:

@@ -75,6 +75,42 @@ void cw_duo_weight(cw_duo_t *d,unsigned scale,int64_t us,int32_t cg) {
         d->out_high=g_cup;d->out_rise_us=us;
     }
 }
+void cw_duo_weights(cw_duo_t *d,int64_t us,int32_t cg0,int32_t cg1) {
+    if((d->raw_valid[0]&&us<=d->raw_us[0])||(d->raw_valid[1]&&us<=d->raw_us[1]))return;
+    int32_t prev_cup=d->raw_valid[1-d->total]?d->raw[1-d->total]:INT32_MIN;
+    d->raw[0]=cg0;d->raw_valid[0]=true;d->raw_us[0]=us;
+    d->raw[1]=cg1;d->raw_valid[1]=true;d->raw_us[1]=us;
+    if(d->phase==CW_DUO_ARMED) {
+        cw_pour_weight(&d->pour[0],us,cg0);
+        cw_pour_weight(&d->pour[1],us,cg1);
+        return;
+    }
+    push(&d->gain[0],us,cg0-d->zero[0]);
+    push(&d->gain[1],us,cg1-d->zero[1]);
+    unsigned cup=1-d->total;
+    int32_t g_total=d->raw[d->total]-d->zero[d->total],g_cup=d->raw[cup]-d->zero[cup];
+    bool swapped=false;
+    if(!d->lift_since&&g_cup>g_total+CW_DUO_SWAP_CG) {
+        if(!d->swap_since)d->swap_since=us;
+        else if(us-d->swap_since>=CW_DUO_SWAP_US) {
+            d->total=cup;cup=1-d->total;d->swap_since=0;d->settling=false;d->level_valid=false;d->lift_since=0;
+            d->out_high=g_total;d->out_rise_us=us;
+            int32_t t=g_total;g_total=g_cup;g_cup=t;
+            swapped=true;
+        }
+    } else d->swap_since=0;
+    d->water_cg=g_total;d->out_cg=g_cup;
+    settle(d,g_total,us);
+    if(g_cup>=d->out_high+CW_DUO_RISE_CG) {
+        int32_t spread;
+        bool cup_changed=!swapped&&d->raw[cup]!=prev_cup;
+        if(d->phase==CW_DUO_BREWING&&cup_changed&&g_cup>=CW_DUO_MIN_OUT_CG&&
+           g_cup-d->out_high<=CW_DUO_DRIP_MAX_CG&&us-d->out_rise_us>=CW_DUO_SLOW_DRIP_US&&
+           range(&d->gain[d->total],us,CW_DUO_FLOW_US,&spread)&&spread<CW_DUO_POUR_QUIET_CG)
+            d->slow_drip_seq++;
+        d->out_high=g_cup;d->out_rise_us=us;
+    }
+}
 // Out flow over the last 2 s, with each scale's last value held between notifications.
 static void out_flow(cw_duo_t *d,int64_t now) {
     const cw_duo_ring_t *r=&d->gain[1-d->total];
@@ -92,7 +128,12 @@ static void out_flow(cw_duo_t *d,int64_t now) {
 }
 void cw_duo_probe(cw_duo_t *d,int64_t us,bool valid,float celsius) {
     if(d->phase!=CW_DUO_ARMED)return;
-    for(unsigned i=0;i<CW_DUO_SCALES;i++)cw_pour_probe(&d->pour[i],us,valid,celsius);
+    for(unsigned i=0;i<CW_DUO_SCALES;i++) {
+        // If a change-only scale is silent while stationary, hold its last reading
+        // on the probe clock so a probe-triggered pour still has a plateau.
+        if(d->raw_valid[i]&&us-d->raw_us[i]>=CW_DUO_HOLD_US)cw_pour_weight(&d->pour[i],us,d->raw[i]);
+        cw_pour_probe(&d->pour[i],us,valid,celsius);
+    }
 }
 static cw_duo_start_t start_brew(cw_duo_t *d, unsigned total, const int32_t zero[CW_DUO_SCALES],
                                  int64_t onset, int64_t now) {
@@ -164,6 +205,20 @@ cw_duo_start_t cw_duo_ready_weight(cw_duo_t *d, unsigned scale, int64_t us, int3
     cw_duo_start_t result = cw_duo_check(d, us);
     if (!pouring || result != CW_DUO_WAIT) return result;
     return start_brew(d, scale, d->rise[scale].zero, d->rise[scale].onset_us, us);
+}
+cw_duo_start_t cw_duo_ready_weights(cw_duo_t *d, int64_t us, int32_t cg0, int32_t cg1, bool probe_missing) {
+    if (d->phase != CW_DUO_ARMED) return CW_DUO_WAIT;
+    if ((d->raw_valid[0] && us <= d->raw_us[0]) || (d->raw_valid[1] && us <= d->raw_us[1])) return CW_DUO_WAIT;
+    bool p0 = probe_missing && weight_confirms_pour(d, 0, us, cg0);
+    bool p1 = probe_missing && weight_confirms_pour(d, 1, us, cg1);
+    cw_duo_weights(d, us, cg0, cg1);
+    cw_duo_start_t result = cw_duo_check(d, us);
+    if (result != CW_DUO_WAIT) return result;
+    if (!p0 && !p1) return CW_DUO_WAIT;
+    unsigned total = p0 && p1
+        ? ((int64_t)cg1 - d->rise[1].zero[1] > (int64_t)cg0 - d->rise[0].zero[0] ? 1 : 0)
+        : (p0 ? 0 : 1);
+    return start_brew(d, total, d->rise[total].zero, d->rise[total].onset_us, us);
 }
 cw_duo_event_t cw_duo_step(cw_duo_t *d,int64_t now) {
     if(d->phase==CW_DUO_BREWING) {

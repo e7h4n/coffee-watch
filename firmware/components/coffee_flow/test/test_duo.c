@@ -152,7 +152,7 @@ static void server_not_dripper(void) {
     rig_t r;brewed(&r,1);
     r.bump_total=-600;r.bump_cup=-600;for(int i=0;i<40;i++)step(&r);
     assert(r.d.phase==CW_DUO_BREWING&&r.d.total==1);
-    // Server returns cup-first; stale low CK811 total must not end the brew.
+    // Server returns cup-first; stale low total must not end the brew.
     cw_duo_weight(&r.d,0,r.us+100000,cg(r.base_cup+r.out));
     assert(cw_duo_step(&r.d,r.us+100000)==CW_DUO_NONE&&r.d.phase==CW_DUO_BREWING);
     r.bump_total=r.bump_cup=0;for(int i=0;i<30;i++)step(&r);
@@ -165,7 +165,7 @@ static void held_lift(void) {
     cw_duo_weight(&r.d,1,lift_us,cg(r.base_total+r.water-450));
     assert(cw_duo_step(&r.d,lift_us)==CW_DUO_NONE);
     cw_duo_weight(&r.d,0,lift_us+100000,cg(r.base_cup+r.out));
-    // CK811 sends the new low value just once, then is silent.
+    // Total channel sends the new low value just once, then is silent.
     assert(cw_duo_step(&r.d,lift_us+1000001)==CW_DUO_LIFTED);
     assert(r.d.end_us==lift_us&&r.d.end_water==20000);
     scenarios++;
@@ -187,11 +187,40 @@ static void lift_threshold_jitter(void) {
     assert(r.d.phase==CW_DUO_BREWING&&r.d.end_us==0);
     scenarios++;
 }
+static void synchronized_bm2_packets(void) {
+    // Both channels arrive in one 5 Hz (200 ms >= CW_DUO_HOLD_US) packet at the same timestamp.
+    cw_duo_t d;cw_duo_reset(&d);cw_duo_rearm(&d);
+    int64_t t=1000000;
+    for(int i=0;i<15;i++,t+=200000)assert(cw_duo_ready_weights(&d,t,250000,40000,true)==CW_DUO_WAIT);
+    // Single 0.5 g bump then back to steady must not start.
+    assert(cw_duo_ready_weights(&d,t,250050,40000,true)==CW_DUO_WAIT);t+=200000;
+    assert(cw_duo_ready_weights(&d,t,250000,40000,true)==CW_DUO_WAIT);t+=200000;
+    for(int i=0;i<8;i++,t+=200000)assert(cw_duo_ready_weights(&d,t,250000,40000,true)==CW_DUO_WAIT);
+    // Two consecutive rises on channel 0 start the brew without a probe.
+    int64_t onset=t;
+    assert(cw_duo_ready_weights(&d,t,250040,40000,true)==CW_DUO_WAIT);t+=200000;
+    assert(cw_duo_ready_weights(&d,t,250100,40000,true)==CW_DUO_START);
+    assert(d.phase==CW_DUO_BREWING&&d.total==0&&d.onset_us==onset&&d.water_cg==100&&d.out_cg==0);
+    t+=200000;
+    // Pour to 220 g, drain to 190 g, then lift dripper (only channel 0 drops).
+    for(int i=1;i<=11;i++,t+=200000) {cw_duo_weights(&d,t,250000+i*2000,40000);assert(cw_duo_step(&d,t)==CW_DUO_NONE);}
+    for(int i=1;i<=19;i++,t+=200000) {cw_duo_weights(&d,t,272000,40000+i*1000);assert(cw_duo_step(&d,t)==CW_DUO_NONE);}
+    for(int i=0;i<10;i++,t+=200000) {cw_duo_weights(&d,t,272000,59000);assert(cw_duo_step(&d,t)==CW_DUO_NONE);}
+    // Slow drip: 0.1 g rise after >=1 s while water is quiet produces one hint.
+    unsigned before=d.slow_drip_seq;
+    cw_duo_weights(&d,t,272000,59010);assert(cw_duo_step(&d,t)==CW_DUO_NONE);
+    assert(d.slow_drip_seq==before+1);t+=200000;
+    int64_t lift_us=t;cw_duo_event_t ev=CW_DUO_NONE;
+    for(int i=0;i<8&&ev==CW_DUO_NONE;i++,t+=200000) {cw_duo_weights(&d,t,230000,59010);ev=cw_duo_step(&d,t);}
+    assert(ev==CW_DUO_LIFTED&&d.end_us==lift_us&&d.end_water==22000&&d.end_out==19010);
+    scenarios++;
+}
 int main(void) {
     switch_brew(1,false,false);switch_brew(0,false,false);switch_brew(1,true,false);
     switch_brew(1,false,true);switch_brew(0,false,true);
     v60_brew();swap_roles();lift();after_end();no_zero();no_water();
     slow_drips();server_not_dripper();held_lift();stale_cup_lift();lift_threshold_jitter();
+    synchronized_bm2_packets();
     printf("%d duo scenarios passed\n",scenarios);
     return 0;
 }

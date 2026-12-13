@@ -19,7 +19,7 @@
 #define CW_PROBE_R_PULLUP 10000.0
 #define CW_PROBE_R25 100000.0
 #define CW_PROBE_BETA 3950.0
-// weight_cg is BOOKOO; aux_cg the second scale (CW_TRACE_NO_WEIGHT with one scale).
+// weight_cg is channel 0; aux_cg is channel 1.
 typedef struct {uint32_t t_ms;int32_t weight_cg,aux_cg;int16_t probe_cc;} cw_trace_sample_t;
 // Immutable copy of a finished trace, handed from the recorder to the Drive worker.
 // One allocation: samples points just past the struct, so free() releases both.
@@ -45,7 +45,7 @@ void cw_trace_init(cw_trace_t *t,cw_trace_sample_t *storage,size_t capacity);
 void cw_trace_start(cw_trace_t *t,int64_t us);
 void cw_trace_brew(cw_trace_t *t,int64_t us,int32_t zero_cg);
 void cw_trace_stop(cw_trace_t *t);
-// Two scales: zeros per scale (0 = BOOKOO, 1 = second scale) and the total scale.
+// Dual sensor: zeros per channel (0 and 1) and which channel is total.
 void cw_trace_brew_dual(cw_trace_t *t,int64_t us,const int32_t zero[2],unsigned total);
 void cw_trace_roles(cw_trace_t *t,unsigned total);
 // A two-scale brew that ended too early continues recording.
