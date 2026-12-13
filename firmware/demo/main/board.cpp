@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "board.h"
-#include "audio.h"
+#include "design.h"
 #include <lgfx/v1/panel/Panel_AMOLED.hpp>
 #include <M5IOE1.h>
 #include <M5PM1.h>
@@ -138,6 +138,7 @@ static M5PM1 pmic;
 static bool charge_input_ready;
 static M5IOE1 ioe;
 static i2c_master_dev_handle_t touch;
+static uint8_t current_brightness;
 static void delay_ms(unsigned ms) {vTaskDelay(pdMS_TO_TICKS(ms));}
 void board_init() {
     i2c_master_bus_config_t cfg={};cfg.i2c_port=I2C_NUM_0;cfg.sda_io_num=GPIO_NUM_47;cfg.scl_io_num=GPIO_NUM_48;
@@ -157,13 +158,14 @@ void board_init() {
         m5ioe1_err_t error;ioe.pinModeWithRes(pin,OUTPUT,&error);configASSERT(error==M5IOE1_OK);
         ioe.digitalWriteWithRes(pin,1,&error);configASSERT(error==M5IOE1_OK);
     }
-    // Official StopWatch speaker path: PYG3 supplies ES8311, PYG10 enables PA.
-    // Some revisions also connect GPIO14 to PA: keep both enables consistent.
+    // Keep ES8311 power (PYG3) and speaker PA (PYG10 / GPIO14) powered off.
     ioe.pinMode(M5IOE1_PIN_3,OUTPUT);ioe.pinMode(M5IOE1_PIN_10,OUTPUT);
     gpio_reset_pin(GPIO_NUM_14);gpio_set_direction(GPIO_NUM_14,GPIO_MODE_OUTPUT);
-    board_speaker_enable(false);ioe.digitalWrite(M5IOE1_PIN_3,1);
+    ioe.digitalWrite(M5IOE1_PIN_10,0);gpio_set_level(GPIO_NUM_14,0);ioe.digitalWrite(M5IOE1_PIN_3,0);
     delay_ms(50);
-    configASSERT(display.init());display.setBrightness(160);
+    configASSERT(display.init());
+    current_brightness=design::display::active_brightness;
+    display.setBrightness(current_brightness);
     canvas.setPsram(true);canvas.setColorDepth(16);
     configASSERT(canvas.createSprite(display.width(),display.height()));
     ioe.digitalWrite(M5IOE1_PIN_4,0);delay_ms(10);ioe.digitalWrite(M5IOE1_PIN_4,1);delay_ms(50);
@@ -172,12 +174,11 @@ void board_init() {
     uint8_t reg=0xa7,id=0;ESP_ERROR_CHECK(i2c_master_transmit_receive(touch,&reg,1,&id,1,100));
     ESP_LOGI("board","display=%dx%d touch_id=0x%02x",display.width(),display.height(),id);
     for(int pin: {1,2}) {gpio_reset_pin((gpio_num_t)pin);gpio_set_direction((gpio_num_t)pin,GPIO_MODE_INPUT);gpio_set_pull_mode((gpio_num_t)pin,GPIO_PULLUP_ONLY);}
-    if(audio_init(bus))board_speaker_enable(true);
-    else {board_speaker_enable(false);ESP_LOGW("board","audio unavailable; brewing continues silently");}
 }
-void board_speaker_enable(bool enabled) {
-    ioe.digitalWrite(M5IOE1_PIN_10,enabled?1:0);gpio_set_level(GPIO_NUM_14,enabled?1:0);
-    delay_ms(10);
+void board_set_brightness(uint8_t brightness) {
+    if(brightness==current_brightness)return;
+    current_brightness=brightness;
+    display.setBrightness(brightness);
 }
 BoardInput board_input() {
     BoardInput r={};r.next=!gpio_get_level(GPIO_NUM_2);r.select=!gpio_get_level(GPIO_NUM_1);
@@ -205,7 +206,6 @@ void board_dump() {
 }
 
 void board_shutdown() {
-    board_speaker_enable(false);
     configASSERT(pmic.shutdown()==M5PM1_OK);
 }
 

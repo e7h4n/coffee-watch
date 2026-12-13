@@ -76,9 +76,14 @@ static char manifest_json[1024];
 static jmp_buf worker_exit, restart_exit;
 static int64_t now;
 static time_t wall_time;
-static unsigned sntp_starts, sntp_waits, http_calls, sync_at, cancel_wait;
+static unsigned sntp_starts, sntp_waits, http_calls, sync_at, cancel_wait, wifi_acquires;
+static int wifi_leases;
+static bool fail_wifi;
 static esp_err_t start_result, wait_result;
 static bool expire_clock, frozen_clock;
+bool wifi_setup_acquire(uint32_t timeout_ms) {(void)timeout_ms;wifi_acquires++;wifi_leases++;return !fail_wifi;}
+void wifi_setup_release(void) {assert(wifi_leases>0);wifi_leases--;}
+bool wifi_setup_connected(void) {return wifi_leases>0&&!fail_wifi;}
 static time_t mock_time(time_t *out) {if(out)*out=wall_time;return wall_time;}
 esp_err_t esp_netif_sntp_start(void) {sntp_starts++;assert(!http_calls);return start_result;}
 esp_err_t esp_netif_sntp_sync_wait(unsigned ticks) {
@@ -146,9 +151,9 @@ bool esp_http_client_is_complete_data_received(esp_http_client_handle_t c) {retu
 static void hash(const void *b,size_t n,unsigned char *d) {mbedtls_sha256_context s;mbedtls_sha256_init(&s);assert(!mbedtls_sha256_starts(&s,0));assert(!mbedtls_sha256_update(&s,b,n));assert(!mbedtls_sha256_finish(&s,d));mbedtls_sha256_free(&s);}
 static um_manifest_t manifest;
 static void reset(void) {
- assert(!live_allocations&&!live_bytes&&!http_live);
+ assert(!live_allocations&&!live_bytes&&!http_live&&!wifi_leases);
  alloc_calls=fail_alloc=0;peak_bytes=0;psram_available=true;
- wall_time=1735689601;sntp_starts=sntp_waits=http_calls=sync_at=cancel_wait=0;
+ wall_time=1735689601;sntp_starts=sntp_waits=http_calls=sync_at=cancel_wait=wifi_acquires=0;wifi_leases=0;fail_wifi=false;
  start_result=ESP_OK;wait_result=ESP_ERR_TIMEOUT;expire_clock=frozen_clock=false;
  parts[0]=(esp_partition_t){0,16,0x10000,0x400000};parts[1]=(esp_partition_t){0,17,0x410000,0x400000};parts[2]=(esp_partition_t){1,0,0x810000,0x2000};part_count=3;flash_size=0x1000000;
  memset(&running_desc,0,sizeof(running_desc));strcpy(running_desc.project_name,"coffee_watch_demo");strcpy(running_desc.version,"v0.1.1");running_desc.secure_version=2;running_state=ESP_OTA_IMG_VALID;
@@ -164,7 +169,7 @@ static void ready(void) {assert(download()==ESP_OK);s_ready=&parts[1];s_manifest
 static void setup_worker_manifest(void) {char hex[65];for(size_t i=0;i<32;i++)snprintf(hex+2*i,3,"%02x",manifest.sha256[i]);snprintf(manifest_json,sizeof(manifest_json),"{\"schema\":1,\"product\":\"coffee-watch\",\"chip\":\"esp32s3\",\"partition_schema\":2,\"version\":\"v0.1.2\",\"tag\":\"v0.1.2\",\"bin\":\"coffee-watch-v0.1.2.bin\",\"size\":%u,\"sha256\":\"%s\"}",manifest.size,hex);worker_manifest=true;}
 static void run_worker(void) {notify_count=0;if(!setjmp(worker_exit))worker(NULL);}
 static unsigned cases;
-#define TEST(name) do {reset();name();assert(!live_allocations&&!live_bytes&&!http_live);cases++;puts("PASS " #name);} while(0)
+#define TEST(name) do {reset();name();assert(!live_allocations&&!live_bytes&&!http_live&&!wifi_leases);cases++;puts("PASS " #name);} while(0)
 static void short_reads(void) {for(size_t n=1;n<=4096;n=n==1?7:n==7?287:n==287?288:n==288?4096:4097){reset();response.short_read=n;assert(download()==ESP_OK);assert(begins==1&&ends==1&&!aborts&&!selects);assert(flash_used==image_size&&!memcmp(image,flash_bytes,image_size));assert(s_status.received_bytes==image_size);}}
 static void bad_lengths(void) {const char *bad[]={NULL,"","0","-1","+9000"," 9000","9000 ","9000,9000","4294967296","8999","9001"};for(size_t i=0;i<sizeof(bad)/sizeof(*bad);i++){reset();response.length=bad[i];assert(download()!=ESP_OK);assert(!begins&&!selects);}reset();response.duplicate_length=true;assert(download()!=ESP_OK&&!begins);reset();manifest.size--;assert(download()==ESP_ERR_INVALID_SIZE&&!begins);}
 static void bad_framing(void) {response.transfer="chunked";assert(download()!=ESP_OK&&!begins);reset();response.chunked=true;assert(download()!=ESP_OK&&!begins);reset();response.encoding="gzip";assert(download()!=ESP_OK&&!begins);reset();response.incomplete=true;assert(download()!=ESP_OK&&aborts==1&&!ends);reset();response.size--;assert(download()!=ESP_OK&&aborts==1&&!ends);}
@@ -255,7 +260,13 @@ static void cold_boot_health(void) {
  wall_time=0;start_result=ESP_FAIL;running_state=ESP_OTA_IMG_PENDING_VERIFY;
  s_worker=NULL;assert(firmware_update_init()==ESP_OK);
  assert(firmware_update_mark_running_valid_after_health(true,true)==ESP_OK&&marks==1);
- assert(!sntp_starts&&!sntp_waits&&!http_calls&&!begins);
+ assert(!sntp_starts&&!sntp_waits&&!http_calls&&!begins&&!wifi_acquires);
+}
+static void wifi_acquire_failure(void) {
+ setup_worker_manifest();fail_wifi=true;wall_time=0;
+ assert(firmware_update_request_download()==ESP_OK);run_worker();
+ assert(s_status.state==FIRMWARE_UPDATE_ERROR&&s_status.error==ESP_ERR_TIMEOUT&&!s_status.busy);
+ assert(wifi_acquires==1&&wifi_leases==0&&!sntp_starts&&!http_calls&&!begins&&!selects&&log_level==5);
 }
 int main(int argc,char **argv) {
 #ifdef CW_NO_TIME_DATE
@@ -265,4 +276,4 @@ int main(int argc,char **argv) {
  assert(firmware_update_request_download()==ESP_ERR_NOT_SUPPORTED);
  cold_boot_health();assert(!http_calls);puts("PASS missing HAVE_TIME_DATE fails closed; health independent");return 0;
 #endif
-if(argc>1&&!strcmp(argv[1],"--repro-prefix-deadline")){reset();prefix_timeout_regression();return 0;}if(argc>1&&!strcmp(argv[1],"--repro-extra-otadata")){reset();extra_otadata_regression();return 0;}TEST(short_reads);TEST(bad_lengths);TEST(bad_framing);TEST(hash_mismatch);TEST(invalid_prefix);TEST(cancellation);TEST(explicit_activation);TEST(activation_rehash);TEST(actual_pending_state);TEST(layout_rejection);TEST(io_failure_cleanup);TEST(request_and_worker);TEST(factory_init);TEST(worker_success);TEST(prefix_timeout_regression);TEST(extra_otadata_regression);TEST(psram_required);TEST(allocation_failure_cleanup);TEST(clock_sync_success);TEST(clock_failures);TEST(cold_boot_health);printf("%u runtime groups passed\n",cases);return 0;}
+if(argc>1&&!strcmp(argv[1],"--repro-prefix-deadline")){reset();prefix_timeout_regression();return 0;}if(argc>1&&!strcmp(argv[1],"--repro-extra-otadata")){reset();extra_otadata_regression();return 0;}TEST(short_reads);TEST(bad_lengths);TEST(bad_framing);TEST(hash_mismatch);TEST(invalid_prefix);TEST(cancellation);TEST(explicit_activation);TEST(activation_rehash);TEST(actual_pending_state);TEST(layout_rejection);TEST(io_failure_cleanup);TEST(request_and_worker);TEST(factory_init);TEST(worker_success);TEST(prefix_timeout_regression);TEST(extra_otadata_regression);TEST(psram_required);TEST(allocation_failure_cleanup);TEST(clock_sync_success);TEST(clock_failures);TEST(cold_boot_health);TEST(wifi_acquire_failure);printf("%u runtime groups passed\n",cases);return 0;}

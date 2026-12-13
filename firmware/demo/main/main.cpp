@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 #include "ui.h"
-#include "audio.h"
 #include "brew_backup.h"
 #include "design.h"
 #include "probe_trace.h"
@@ -33,7 +32,6 @@ static unsigned rs_epoch;
 static cw_record_tracker_t records;
 static bool render_needed=true,rs_requested;
 static int64_t network_activity_us;
-static unsigned slow_drip_seen;
 static int64_t animation_start;
 static int queued[16];static unsigned queue_read,queue_write;
 extern "C" void demo_post(const demo_event_t *event) {configASSERT(xQueueSend(events,event,0)==pdTRUE);}
@@ -261,7 +259,7 @@ static void receive(const demo_event_t &e) {
     case DE_RS_UP:rs_epoch=e.epoch;cw_rs_link(&flow,true);break;
     case DE_RS_DOWN:cw_rs_link(&flow,false);if(flow.stage==CW_TDS)transport_find_rs();break;
     case DE_RS:if(e.epoch==rs_epoch)cw_rs_message(&flow,&e.data.rs,e.us);break;
-    case DE_WIFI:ui.network=e.data.network;network_activity_us=e.us;ESP_LOGI("network","state=%u setup=%u paired=%u saved=%u reason=%d",ui.network.state,ui.network.setup_active,ui.network.paired,ui.network.saved,ui.network.reason);break;
+    case DE_WIFI:ui.network=e.data.network;if(ui.wifi_setup)network_activity_us=e.us;ESP_LOGI("network","state=%u setup=%u paired=%u saved=%u reason=%d",ui.network.state,ui.network.setup_active,ui.network.paired,ui.network.saved,ui.network.reason);break;
     case DE_RECORD:
         color_mode_record(e.data.record);
         if(!strcmp(e.data.record.id,records.record.id)&&(!ui.record_visible||e.data.record.revision>=ui.record.revision)) {ui.record=e.data.record;ui.record_visible=true;network_activity_us=e.us;}
@@ -344,12 +342,6 @@ extern "C" void app_main() {
         if(app.mode!=last_mode) {last_mode=app.mode;last_activity=now;render_needed=true;}
         ui.home=app.mode==CW_APP_HOME;ui.home_scale=flow.scale_ready;ui.home_color=app.sensor_present;dual_view();
         trace_follow(now);
-        if(flow.duo.slow_drip_seq!=slow_drip_seen) {
-            slow_drip_seen=flow.duo.slow_drip_seq;
-            if(flow.stage==CW_BREW&&!flow.interrupted&&slow_drip_seen) {
-                audio_chirp();ESP_LOGI("flow","slow-drip hint seq=%u out_cg=%ld",slow_drip_seen,(long)flow.duo.out_cg);
-            }
-        }
         if (now - last_battery >= 1000000) {
             last_battery = now;
             int level = board_battery_percent();
@@ -394,7 +386,6 @@ extern "C" void app_main() {
                 printf("SCALES bm2=%u ch0_cg=%ld ch1_cg=%ld count=%u hz=%.2f max_gap_ms=%lld last_ms_ago=%lld\n",flow.scale_ready,(long)flow.live_cg[0],(long)flow.live_cg[1],scale_count,
                     scale_count>1&&span>0?(scale_count-1)/span:0.0,(long long)(scale_max_gap_us/1000),(long long)(scale_count?(now-scale_last_us)/1000:-1));
             }
-            else if(!strcmp(cmd.line,"beep")) {audio_chirp();printf("BEEP quiet 30ms requested\n");}
             else if(!strcmp(cmd.line,"update status")) {
                 firmware_update_status_t s={};firmware_update_get_status(&s);
                 printf("UPDATE state=%u busy=%u bytes=%u total=%u version=%s error=%d message=%s\n",(unsigned)s.state,s.busy,(unsigned)s.received_bytes,(unsigned)s.total_bytes,s.version,(int)s.error,s.message);
@@ -448,15 +439,21 @@ extern "C" void app_main() {
             board_shutdown();
             vTaskSuspend(nullptr);
         }
+        bool active_brew=app.mode==CW_APP_BREW&&flow.stage==CW_BREW&&!flow.interrupted&&!ui.wifi_setup;
+        board_set_brightness(design::display::target_brightness(now,last_activity,active_brew||ui.carousel_dir!=0));
+        bool animating=false;
         if(app.mode==CW_APP_COLOR) {
             // The meter redraws at 10 Hz (live index, warm-up clock), faster while animating.
-            if(color_mode_animating(now)||now-last_draw>=100000)render_needed=true;
+            animating=color_mode_animating(now);
+            if(animating||now-last_draw>=100000)render_needed=true;
             if(render_needed&&now-last_draw>=design::motion::frame_us) {color_mode_draw(ui);board_present();last_draw=now;render_needed=false;}
         } else {
             if(app.mode==CW_APP_BREW&&ui_result_pages(flow)>1&&!ui.wifi_setup&&now-ui.page_us>=result_page_us)turn_page(1,now);
-            if(ui_tick(flow,ui,now))render_needed=true;
+            animating=ui_tick(flow,ui,now);
+            if(animating)render_needed=true;
             if(render_needed&&now-last_draw>=design::motion::frame_us) {ui_draw(flow,ui);board_present();last_draw=now;render_needed=false;}
         }
-        vTaskDelay(pdMS_TO_TICKS(5));
+        bool fast_loop=active_brew||ui.carousel_dir!=0||animating||raw.next||raw.select||(raw.touch_valid&&raw.touch);
+        vTaskDelay(pdMS_TO_TICKS(fast_loop?1:20));
     }
 }

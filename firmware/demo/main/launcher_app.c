@@ -36,10 +36,8 @@ void cw_launcher_net_start(void)
         ESP_LOGE(TAG, "eh_agent_start: %s", esp_err_to_name(e));
         return;
     }
-    e = eh_manage_wifi();
-    if (e != ESP_OK) {
-        ESP_LOGE(TAG, "eh_manage_wifi: %s", esp_err_to_name(e));
-    }
+    /* Wi-Fi stays off until wifi_setup_acquire()/wifi_setup_open(); eh_agent
+     * observes IP_EVENT_STA_GOT_IP/WIFI_EVENT_STA_STOP and provides eh_wifi_list(). */
 }
 #else
 void cw_launcher_net_start(void)

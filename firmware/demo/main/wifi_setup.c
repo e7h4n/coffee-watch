@@ -6,8 +6,7 @@
 #include "launcher_app.h"
 #include "sdkconfig.h"
 #if CONFIG_CW_LAUNCHER_APP
-#include "eh_agent_ext.h"
-#include "esp_netif_sntp.h"
+#include "eh_agent.h"
 #endif
 #include <stdio.h>
 #include <string.h>
@@ -21,7 +20,9 @@
 #include "nvs.h"
 #include "mbedtls/platform_util.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "nimble/nimble_port.h"
 #include "host/ble_hs.h"
 #include "host/ble_sm.h"
@@ -36,14 +37,15 @@ static atomic_bool ble_ready,requested_open;
 static uint8_t own_type;
 static uint16_t browser=BLE_HS_CONN_HANDLE_NONE,signal_handle;
 static struct ble_npl_event control_event,notify_event;
-#if !CONFIG_CW_LAUNCHER_APP
 static QueueHandle_t network_queue;
 static esp_netif_t *station_interface;
-#endif
+static EventGroupHandle_t net_events;
+static SemaphoreHandle_t handshake_mutex,handshake_ack;
+enum {NET_CONNECTED_BIT=BIT0,NET_FAILED_BIT=BIT1};
 static char status_json[384];
 static int status_length;
 static char dropbox_json[512];static int dropbox_length;
-enum {OP_START=10,OP_DOWN,OP_IP};
+enum {OP_START=10,OP_DOWN,OP_IP,OP_ACQUIRE,OP_RELEASE,OP_SETUP_OPEN,OP_SETUP_CLOSE};
 typedef struct {cw_wifi_packet_t packet;int op,reason;uint32_t ip_address;char ip[16];} network_command_t;
 static const ble_uuid128_t service_uuid=BLE_UUID128_INIT(0x47,0xb6,0x99,0x76,0x4e,0x5b,0x21,0xa6,0x55,0x4f,0x9d,0x9a,0x01,0x10,0xa8,0xc9);
 #if !CONFIG_CW_LAUNCHER_APP
@@ -80,6 +82,9 @@ static bool load_credentials(cw_wifi_packet_t *p) {
     }
     p->op=1;return ok;
 }
+static bool has_saved_credentials(void) {
+    cw_wifi_packet_t tmp={0};bool ok=load_credentials(&tmp);mbedtls_platform_zeroize(&tmp,sizeof tmp);return ok;
+}
 static esp_err_t save_credentials(const cw_wifi_packet_t *p) {
     nvs_handle_t h;esp_err_t rc=nvs_open("cw_wifi",NVS_READWRITE,&h);if(rc!=ESP_OK)return rc;
     rc=nvs_set_str(h,"ssid",p->ssid);if(rc==ESP_OK)rc=nvs_set_str(h,"pass",p->password);
@@ -91,9 +96,19 @@ static esp_err_t erase_credentials(void) {
     rc=nvs_erase_all(h);if(rc==ESP_OK)rc=nvs_commit(h);
     nvs_close(h);return rc;
 }
-static bool connect_once(cw_wifi_packet_t *p) {
+#else
+static bool has_saved_credentials(void) {return eh_wifi_list(NULL,0)>0;}
+static void load_launcher_network(cw_wifi_packet_t *p,bool *hidden,const eh_wifi_config_t *src) {
+    memset(p,0,sizeof *p);
+    snprintf(p->ssid,sizeof p->ssid,"%s",src->ssid);
+    snprintf(p->password,sizeof p->password,"%s",src->password);
+    p->op=1;*hidden=src->hidden;
+}
+#endif
+static bool connect_once(cw_wifi_packet_t *p,bool hidden) {
     wifi_config_t config={0};
     memcpy(config.sta.ssid,p->ssid,strlen(p->ssid));memcpy(config.sta.password,p->password,strlen(p->password));
+    config.sta.scan_method=hidden?WIFI_ALL_CHANNEL_SCAN:WIFI_FAST_SCAN;
     config.sta.threshold.authmode=p->password[0]?WIFI_AUTH_WPA2_PSK:WIFI_AUTH_OPEN;
     config.sta.sae_pwe_h2e=WPA3_SAE_PWE_BOTH;
     config.sta.pmf_cfg.capable=true;config.sta.pmf_cfg.required=false;
@@ -105,38 +120,189 @@ static bool connect_once(cw_wifi_packet_t *p) {
     return rc==ESP_OK;
 }
 static void network_task(void *arg) {
-    cw_wifi_packet_t active={0},pending={0};bool attempt=false,changing=false,forgetting=false,credential_pending=false,disconnect_pending=false;
+    cw_wifi_packet_t active={0},pending={0};
+    bool wifi_started=false,sta_ready=false,attempt=false,connected=false,changing=false,forgetting=false,credential_pending=false,disconnect_pending=false,setup_held=false;
+    unsigned leases=0;
+#if CONFIG_CW_LAUNCHER_APP
+    eh_wifi_config_t saved_list[EH_WIFI_MAX];memset(saved_list,0,sizeof saved_list);
+    int saved_count=0,saved_idx=0;
+#endif
     network_command_t c;
     for(;;) {
         if(xQueueReceive(network_queue,&c,portMAX_DELAY)!=pdTRUE)continue;
-        if(c.op==OP_START) {
-            if(load_credentials(&active)) {portENTER_CRITICAL(&lock);view.saved=true;portEXIT_CRITICAL(&lock);attempt=connect_once(&active);credential_pending=attempt;}
+        if(c.op==OP_ACQUIRE) {
+            leases++;
+            if(connected) {
+                xEventGroupSetBits(net_events,NET_CONNECTED_BIT);
+            } else {
+                xEventGroupClearBits(net_events,NET_CONNECTED_BIT|NET_FAILED_BIT);
+                if(!wifi_started) {
+                    if(!has_saved_credentials()) {
+                        portENTER_CRITICAL(&lock);view.saved=false;portEXIT_CRITICAL(&lock);
+                        network_state(CW_NET_UNCONFIGURED,0,"",NULL);
+                        xEventGroupSetBits(net_events,NET_FAILED_BIT);
+                    } else {
+                        esp_err_t rc=esp_wifi_start();
+                        if(rc==ESP_OK) {wifi_started=true;sta_ready=false;}
+                        else {
+                            ESP_LOGW("wifi-setup","esp_wifi_start: %s",esp_err_to_name(rc));
+                            network_state(CW_NET_FAILED,rc,NULL,NULL);
+                            xEventGroupSetBits(net_events,NET_FAILED_BIT);
+                        }
+                    }
+                } else if(sta_ready&&!attempt&&!changing&&!disconnect_pending) {
+#if !CONFIG_CW_LAUNCHER_APP
+                    if(load_credentials(&active)) {
+                        portENTER_CRITICAL(&lock);view.saved=true;portEXIT_CRITICAL(&lock);
+                        attempt=connect_once(&active,false);credential_pending=false;
+                        if(!attempt)xEventGroupSetBits(net_events,NET_FAILED_BIT);
+                    } else {
+                        portENTER_CRITICAL(&lock);view.saved=false;portEXIT_CRITICAL(&lock);
+                        network_state(CW_NET_UNCONFIGURED,0,"",NULL);
+                        xEventGroupSetBits(net_events,NET_FAILED_BIT);
+                    }
+#else
+                    mbedtls_platform_zeroize(saved_list,sizeof saved_list);
+                    saved_count=eh_wifi_list(saved_list,EH_WIFI_MAX);saved_idx=0;
+                    portENTER_CRITICAL(&lock);view.saved=saved_count>0;portEXIT_CRITICAL(&lock);
+                    if(saved_count>0) {
+                        bool hidden=false;load_launcher_network(&active,&hidden,&saved_list[0]);
+                        attempt=connect_once(&active,hidden);
+                        if(!attempt) {mbedtls_platform_zeroize(saved_list,sizeof saved_list);saved_count=0;xEventGroupSetBits(net_events,NET_FAILED_BIT);}
+                    } else {
+                        network_state(CW_NET_UNCONFIGURED,0,"",NULL);
+                        xEventGroupSetBits(net_events,NET_FAILED_BIT);
+                    }
+#endif
+                }
+            }
+            xSemaphoreGive(handshake_ack);
+        } else if(c.op==OP_RELEASE||c.op==OP_SETUP_CLOSE) {
+            bool dec=c.op==OP_RELEASE||(c.op==OP_SETUP_CLOSE&&setup_held);
+            if(c.op==OP_SETUP_CLOSE)setup_held=false;
+            if(dec&&leases>0)leases--;
+            if(leases==0&&wifi_started) {
+                wifi_started=false;sta_ready=false;attempt=false;connected=false;changing=false;forgetting=false;credential_pending=false;disconnect_pending=false;
+                xEventGroupClearBits(net_events,NET_CONNECTED_BIT|NET_FAILED_BIT);
+                (void)esp_wifi_disconnect();
+                esp_err_t rc=esp_wifi_stop();
+                if(rc!=ESP_OK&&rc!=ESP_ERR_WIFI_NOT_STARTED)ESP_LOGW("wifi-setup","esp_wifi_stop: %s",esp_err_to_name(rc));
+                mbedtls_platform_zeroize(&active,sizeof active);mbedtls_platform_zeroize(&pending,sizeof pending);
+#if CONFIG_CW_LAUNCHER_APP
+                mbedtls_platform_zeroize(saved_list,sizeof saved_list);saved_count=0;saved_idx=0;
+#endif
+                bool saved=has_saved_credentials();
+                portENTER_CRITICAL(&lock);view.saved=saved;portEXIT_CRITICAL(&lock);
+                network_state(saved?CW_NET_DISCONNECTED:CW_NET_UNCONFIGURED,0,NULL,NULL);
+            }
+        } else if(c.op==OP_SETUP_OPEN) {
+            if(!setup_held) {
+                setup_held=true;leases++;
+                if(!wifi_started) {
+                    xEventGroupClearBits(net_events,NET_CONNECTED_BIT|NET_FAILED_BIT);
+                    esp_err_t rc=esp_wifi_start();
+                    if(rc==ESP_OK) {wifi_started=true;sta_ready=false;}
+                    else {
+                        ESP_LOGW("wifi-setup","esp_wifi_start (setup): %s",esp_err_to_name(rc));
+                        network_state(CW_NET_FAILED,rc,NULL,NULL);
+                        xEventGroupSetBits(net_events,NET_FAILED_BIT);
+                    }
+                }
+            }
+        } else if(c.op==OP_START) {
+            if(!wifi_started||leases==0) {mbedtls_platform_zeroize(&c,sizeof c);continue;}
+            sta_ready=true;
+            if(attempt||connected||disconnect_pending) {mbedtls_platform_zeroize(&c,sizeof c);continue;}
+#if !CONFIG_CW_LAUNCHER_APP
+            if(changing) {
+                active=pending;mbedtls_platform_zeroize(&pending,sizeof pending);changing=false;
+                attempt=connect_once(&active,false);credential_pending=attempt;
+                if(!attempt)xEventGroupSetBits(net_events,NET_FAILED_BIT);
+            } else if(load_credentials(&active)) {
+                portENTER_CRITICAL(&lock);view.saved=true;portEXIT_CRITICAL(&lock);
+                attempt=connect_once(&active,false);credential_pending=false;
+                if(!attempt)xEventGroupSetBits(net_events,NET_FAILED_BIT);
+            } else {
+                portENTER_CRITICAL(&lock);view.saved=false;portEXIT_CRITICAL(&lock);
+                network_state(CW_NET_UNCONFIGURED,0,"",NULL);
+                xEventGroupSetBits(net_events,NET_FAILED_BIT);
+            }
+#else
+            mbedtls_platform_zeroize(saved_list,sizeof saved_list);
+            saved_count=eh_wifi_list(saved_list,EH_WIFI_MAX);saved_idx=0;
+            portENTER_CRITICAL(&lock);view.saved=saved_count>0;portEXIT_CRITICAL(&lock);
+            if(saved_count>0) {
+                bool hidden=false;load_launcher_network(&active,&hidden,&saved_list[0]);
+                attempt=connect_once(&active,hidden);
+                if(!attempt) {mbedtls_platform_zeroize(saved_list,sizeof saved_list);saved_count=0;xEventGroupSetBits(net_events,NET_FAILED_BIT);}
+            } else {
+                network_state(CW_NET_UNCONFIGURED,0,"",NULL);
+                xEventGroupSetBits(net_events,NET_FAILED_BIT);
+            }
+#endif
+#if !CONFIG_CW_LAUNCHER_APP
         } else if(c.op==1) {
-            pending=c.packet;changing=true;forgetting=false;
+            if(!wifi_started) {
+                esp_err_t rc=esp_wifi_start();
+                if(rc==ESP_OK) {wifi_started=true;sta_ready=false;}
+                else {request_state(c.packet.request_id,CW_NET_FAILED,rc,c.packet.ssid);mbedtls_platform_zeroize(&c,sizeof c);continue;}
+            }
+            pending=c.packet;changing=true;forgetting=false;connected=false;
+            xEventGroupClearBits(net_events,NET_CONNECTED_BIT|NET_FAILED_BIT);
             request_state(c.packet.request_id,CW_NET_CONNECTING,0,pending.ssid);
-            if(attempt&&!disconnect_pending) {
+            if(sta_ready&&attempt&&!disconnect_pending) {
                 esp_err_t rc=esp_wifi_disconnect();
                 if(rc==ESP_OK)disconnect_pending=true;
                 if(rc==ESP_ERR_WIFI_NOT_CONNECT)attempt=false;
-                else if(rc!=ESP_OK) {changing=false;network_state(CW_NET_FAILED,rc,pending.ssid,NULL);}
+                else if(rc!=ESP_OK) {changing=false;network_state(CW_NET_FAILED,rc,pending.ssid,NULL);xEventGroupSetBits(net_events,NET_FAILED_BIT);}
             }
-            if(changing&&!attempt&&!disconnect_pending) {active=pending;mbedtls_platform_zeroize(&pending,sizeof pending);changing=false;attempt=connect_once(&active);credential_pending=attempt;}
+            if(sta_ready&&changing&&!attempt&&!disconnect_pending) {
+                active=pending;mbedtls_platform_zeroize(&pending,sizeof pending);changing=false;
+                attempt=connect_once(&active,false);credential_pending=attempt;
+                if(!attempt)xEventGroupSetBits(net_events,NET_FAILED_BIT);
+            }
         } else if(c.op==2) {
             esp_err_t rc=erase_credentials();
             if(rc!=ESP_OK)request_state(c.packet.request_id,CW_NET_FAILED,rc,NULL);
             else {
-                forgetting=true;changing=false;mbedtls_platform_zeroize(&active,sizeof active);mbedtls_platform_zeroize(&pending,sizeof pending);
+                forgetting=true;changing=false;connected=false;
+                xEventGroupClearBits(net_events,NET_CONNECTED_BIT);xEventGroupSetBits(net_events,NET_FAILED_BIT);
+                mbedtls_platform_zeroize(&active,sizeof active);mbedtls_platform_zeroize(&pending,sizeof pending);
                 if(attempt&&!disconnect_pending)disconnect_pending=esp_wifi_disconnect()==ESP_OK;
                 attempt=false;credential_pending=false;
                 portENTER_CRITICAL(&lock);view.saved=false;portEXIT_CRITICAL(&lock);
                 request_state(c.packet.request_id,CW_NET_UNCONFIGURED,0,"");
             }
+#endif
         } else if(c.op==OP_DOWN) {
-            bool was_connecting=snapshot().state==CW_NET_CONNECTING;attempt=false;credential_pending=false;disconnect_pending=false;
-            if(changing) {active=pending;mbedtls_platform_zeroize(&pending,sizeof pending);changing=false;attempt=connect_once(&active);credential_pending=attempt;}
-            else if(forgetting)forgetting=false;
-            else {mbedtls_platform_zeroize(active.password,sizeof active.password);network_state(was_connecting?CW_NET_FAILED:CW_NET_DISCONNECTED,c.reason,NULL,NULL);}
-        } else if(c.op==OP_IP&&!changing&&!forgetting&&attempt) {
+            if(!wifi_started||!sta_ready) {mbedtls_platform_zeroize(&c,sizeof c);continue;}
+            bool was_connecting=snapshot().state==CW_NET_CONNECTING;
+            connected=false;xEventGroupClearBits(net_events,NET_CONNECTED_BIT);
+            attempt=false;credential_pending=false;disconnect_pending=false;
+#if !CONFIG_CW_LAUNCHER_APP
+            if(changing) {
+                active=pending;mbedtls_platform_zeroize(&pending,sizeof pending);changing=false;
+                attempt=connect_once(&active,false);credential_pending=attempt;
+                if(!attempt)xEventGroupSetBits(net_events,NET_FAILED_BIT);
+            } else if(forgetting)forgetting=false;
+            else {
+                mbedtls_platform_zeroize(active.password,sizeof active.password);
+                network_state(was_connecting?CW_NET_FAILED:CW_NET_DISCONNECTED,c.reason,NULL,NULL);
+                xEventGroupSetBits(net_events,NET_FAILED_BIT);
+            }
+#else
+            if(was_connecting&&saved_idx+1<saved_count) {
+                bool hidden=false;load_launcher_network(&active,&hidden,&saved_list[++saved_idx]);
+                attempt=connect_once(&active,hidden);
+                if(!attempt) {mbedtls_platform_zeroize(saved_list,sizeof saved_list);saved_count=0;xEventGroupSetBits(net_events,NET_FAILED_BIT);}
+            } else {
+                mbedtls_platform_zeroize(active.password,sizeof active.password);
+                mbedtls_platform_zeroize(saved_list,sizeof saved_list);saved_count=0;
+                network_state(was_connecting?CW_NET_FAILED:CW_NET_DISCONNECTED,c.reason,NULL,NULL);
+                xEventGroupSetBits(net_events,NET_FAILED_BIT);
+            }
+#endif
+        } else if(c.op==OP_IP&&wifi_started&&sta_ready&&!changing&&!forgetting&&attempt) {
             // Reject an old network's queued IP event while changing credentials.
             wifi_ap_record_t ap;esp_netif_ip_info_t current;
             if(esp_wifi_sta_get_ap_info(&ap)!=ESP_OK||strcmp((const char*)ap.ssid,active.ssid)||
@@ -145,8 +311,15 @@ static void network_task(void *arg) {
             }
             // Only DHCP's real IP event confirms connection and commits credentials.
             esp_err_t rc=ESP_OK;
+#if !CONFIG_CW_LAUNCHER_APP
             if(credential_pending) {rc=save_credentials(&active);portENTER_CRITICAL(&lock);view.saved=rc==ESP_OK;portEXIT_CRITICAL(&lock);credential_pending=false;}
+#else
+            mbedtls_platform_zeroize(saved_list,sizeof saved_list);saved_count=0;
+#endif
+            connected=true;
             network_state(CW_NET_CONNECTED,rc,active.ssid,c.ip);
+            xEventGroupClearBits(net_events,NET_FAILED_BIT);
+            xEventGroupSetBits(net_events,NET_CONNECTED_BIT);
             mbedtls_platform_zeroize(active.password,sizeof active.password);
         }
         mbedtls_platform_zeroize(&c,sizeof c);
@@ -158,36 +331,8 @@ static void wifi_event(void *arg,esp_event_base_t base,int32_t id,void *data) {
     else if(base==WIFI_EVENT&&id==WIFI_EVENT_STA_DISCONNECTED) {c.op=OP_DOWN;c.reason=((wifi_event_sta_disconnected_t*)data)->reason;}
     else if(base==IP_EVENT&&id==IP_EVENT_STA_GOT_IP) {c.op=OP_IP;ip_event_got_ip_t *e=data;c.ip_address=e->ip_info.ip.addr;snprintf(c.ip,sizeof c.ip,IPSTR,IP2STR(&e->ip_info.ip));}
     else return;
-    configASSERT(xQueueSend(network_queue,&c,0)==pdTRUE);
+    if(xQueueSend(network_queue,&c,pdMS_TO_TICKS(100))!=pdTRUE)ESP_LOGW("wifi-setup","network queue full; dropped op=%d",c.op);
 }
-#else /* CONFIG_CW_LAUNCHER_APP: EspHub manages the Wi-Fi networks shared with the bootloader */
-static void station_ip(char *ip,size_t n) {
-    esp_netif_t *nf=esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");esp_netif_ip_info_t info;
-    if(nf&&esp_netif_get_ip_info(nf,&info)==ESP_OK&&info.ip.addr)snprintf(ip,n,IPSTR,IP2STR(&info.ip));else ip[0]=0;
-}
-static void network_task(void *arg) {
-    bool first=true,was_up=false;
-    bool clock_started=false;
-    char last_ssid[33]="";
-    for(;;) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
-        char ssid[33]="",ip[16]="";
-        bool up=eh_net_has_ip()&&eh_wifi_current(ssid,sizeof ssid);
-        bool saved=eh_wifi_count()>0;
-        portENTER_CRITICAL(&lock);view.saved=saved;portEXIT_CRITICAL(&lock);
-        if(up)station_ip(ip,sizeof ip);
-        if(up&&!clock_started) {
-            esp_sntp_config_t config=ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
-            clock_started=esp_netif_sntp_init(&config)==ESP_OK;
-        }
-        if(first||up!=was_up||strcmp(ssid,last_ssid)) {
-            first=false;
-            network_state(up?CW_NET_CONNECTED:(saved?CW_NET_CONNECTING:CW_NET_UNCONFIGURED),0,up?ssid:"",up?ip:NULL);
-            was_up=up;snprintf(last_ssid,sizeof last_ssid,"%s",ssid);
-        }
-    }
-}
-#endif
 static void json_escape(char *out,const char *s) {
     while(*s) {unsigned char c=*s++;if(c=='"'||c=='\\') {*out++='\\';*out++=c;}else if(c<32) {sprintf(out,"\\u%04x",c);out+=6;}else *out++=c;}*out=0;
 }
@@ -303,10 +448,31 @@ static void control(struct ble_npl_event *e) {
         if(browser!=BLE_HS_CONN_HANDLE_NONE)ble_gap_terminate(browser,BLE_ERR_REM_USER_CONN_TERM);
     }
 }
-void wifi_setup_open(void) {requested_open=true;ble_npl_eventq_put(nimble_port_get_dflt_eventq(),&control_event);}
-void wifi_setup_close(void) {requested_open=false;ble_npl_eventq_put(nimble_port_get_dflt_eventq(),&control_event);}
-void wifi_setup_reset(int reason) {ble_ready=false;requested_open=false;browser=BLE_HS_CONN_HANDLE_NONE;portENTER_CRITICAL(&lock);view.setup_error=reason;portEXIT_CRITICAL(&lock);setup_state(false,false,false);}
+static void post_control_op(int op) {
+    if(!network_queue)return;
+    network_command_t c={.op=op};
+    if(xQueueSend(network_queue,&c,pdMS_TO_TICKS(100))!=pdTRUE)ESP_LOGW("wifi-setup","network queue full; dropped op=%d",op);
+}
+void wifi_setup_open(void) {requested_open=true;post_control_op(OP_SETUP_OPEN);ble_npl_eventq_put(nimble_port_get_dflt_eventq(),&control_event);}
+void wifi_setup_close(void) {requested_open=false;post_control_op(OP_SETUP_CLOSE);ble_npl_eventq_put(nimble_port_get_dflt_eventq(),&control_event);}
+void wifi_setup_reset(int reason) {ble_ready=false;requested_open=false;post_control_op(OP_SETUP_CLOSE);browser=BLE_HS_CONN_HANDLE_NONE;portENTER_CRITICAL(&lock);view.setup_error=reason;portEXIT_CRITICAL(&lock);setup_state(false,false,false);}
 void wifi_setup_synced(uint8_t type) {own_type=type;ble_ready=true;ble_npl_eventq_put(nimble_port_get_dflt_eventq(),&control_event);}
+bool wifi_setup_acquire(uint32_t timeout_ms) {
+    if(!network_queue||!net_events||!handshake_mutex||!handshake_ack)return false;
+    xSemaphoreTake(handshake_mutex,portMAX_DELAY);
+    network_command_t c={.op=OP_ACQUIRE};
+    configASSERT(xQueueSend(network_queue,&c,portMAX_DELAY)==pdTRUE);
+    xSemaphoreTake(handshake_ack,portMAX_DELAY);
+    xSemaphoreGive(handshake_mutex);
+    EventBits_t bits=xEventGroupWaitBits(net_events,NET_CONNECTED_BIT|NET_FAILED_BIT,pdFALSE,pdFALSE,pdMS_TO_TICKS(timeout_ms));
+    return (bits&NET_CONNECTED_BIT)!=0;
+}
+void wifi_setup_release(void) {
+    if(!network_queue)return;
+    network_command_t c={.op=OP_RELEASE};
+    configASSERT(xQueueSend(network_queue,&c,portMAX_DELAY)==pdTRUE);
+}
+bool wifi_setup_connected(void) {return net_events&&(xEventGroupGetBits(net_events)&NET_CONNECTED_BIT)!=0;}
 void wifi_setup_register(void) {
     /* SMP checks key-store capacity even for a non-bonding session. */
     ble_store_config_init();
@@ -317,20 +483,22 @@ void wifi_setup_register(void) {
     ble_hs_cfg.sm_io_cap=BLE_SM_IO_CAP_DISP_ONLY;ble_hs_cfg.sm_bonding=0;ble_hs_cfg.sm_mitm=1;ble_hs_cfg.sm_sc=1;ble_hs_cfg.sm_sc_only=1;
 }
 void wifi_setup_init(void) {
+    network_queue=xQueueCreate(16,sizeof(network_command_t));configASSERT(network_queue);
+    net_events=xEventGroupCreate();configASSERT(net_events);
+    handshake_mutex=xSemaphoreCreateMutex();configASSERT(handshake_mutex);
+    handshake_ack=xSemaphoreCreateBinary();configASSERT(handshake_ack);
+    esp_err_t rc=esp_netif_init();if(rc!=ESP_OK&&rc!=ESP_ERR_INVALID_STATE)ESP_ERROR_CHECK(rc);
+    rc=esp_event_loop_create_default();if(rc!=ESP_OK&&rc!=ESP_ERR_INVALID_STATE)ESP_ERROR_CHECK(rc);
 #if CONFIG_CW_LAUNCHER_APP
-    cw_launcher_net_start(); /* SDK: netif, Wi-Fi driver, shared networks, hub agent */
-    configASSERT(xTaskCreate(network_task,"wifi-config",4096,NULL,4,NULL)==pdPASS);
-    dropbox_setup_init();
-#else
-    network_queue=xQueueCreate(8,sizeof(network_command_t));configASSERT(network_queue);
-    ESP_ERROR_CHECK(esp_netif_init());ESP_ERROR_CHECK(esp_event_loop_create_default());
+    cw_launcher_net_start(); /* SDK: bootloader hold check and hub agent (Wi-Fi stays off until needed) */
+#endif
     station_interface=esp_netif_create_default_wifi_sta();configASSERT(station_interface);
     wifi_init_config_t config=WIFI_INIT_CONFIG_DEFAULT();ESP_ERROR_CHECK(esp_wifi_init(&config));
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT,ESP_EVENT_ANY_ID,wifi_event,NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT,IP_EVENT_STA_GOT_IP,wifi_event,NULL));
+    bool saved=has_saved_credentials();
+    portENTER_CRITICAL(&lock);view.saved=saved;view.state=saved?CW_NET_DISCONNECTED:CW_NET_UNCONFIGURED;portEXIT_CRITICAL(&lock);
     configASSERT(xTaskCreate(network_task,"wifi-config",4096,NULL,4,NULL)==pdPASS);
     dropbox_setup_init();
-    ESP_ERROR_CHECK(esp_wifi_start());
-#endif
 }

@@ -17,6 +17,7 @@ static const char *TAG="color";
 static i2c_master_bus_handle_t bus;
 static i2c_master_dev_handle_t device;
 static QueueHandle_t samples;
+static TaskHandle_t sensor_task_handle;
 // All sensor register traffic happens in the sensor task; Home only probes while it is idle.
 static _Atomic unsigned requested_pa,errors;
 static atomic_bool running,active;
@@ -32,11 +33,14 @@ static void sensor_task(void *arg) {
     unsigned pa=0;
     TickType_t wake=xTaskGetTickCount();
     for(;;) {
-        vTaskDelayUntil(&wake,pdMS_TO_TICKS(40));
         if(!atomic_load(&running)) {
             if(atomic_load(&active)) {max30101_shutdown(&sensor);atomic_store(&active,false);ESP_LOGI(TAG,"sensor stopped");}
+            ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+            wake=xTaskGetTickCount();
             continue;
         }
+        vTaskDelayUntil(&wake,pdMS_TO_TICKS(40));
+        if(!atomic_load(&running))continue;
         unsigned want=atomic_load(&requested_pa);
         if(!atomic_load(&active)) {
             if(!max30101_configure(&sensor,(uint8_t)want)) {atomic_fetch_add(&errors,1);continue;}
@@ -62,7 +66,7 @@ void color_sensor_init(void) {
     if(i2c_new_master_bus(&cfg,&bus)!=ESP_OK) {bus=NULL;ESP_LOGE(TAG,"G5/G6 I2C unavailable; no color sensor");return;}
     i2c_device_config_t dc={.dev_addr_length=I2C_ADDR_BIT_LEN_7,.device_address=MAX30101_ADDRESS,.scl_speed_hz=400000};
     if(i2c_master_bus_add_device(bus,&dc,&device)!=ESP_OK) {device=NULL;ESP_LOGE(TAG,"MAX30101 device not added");return;}
-    configASSERT(xTaskCreate(sensor_task,"color",4096,NULL,4,NULL)==pdPASS);
+    configASSERT(xTaskCreate(sensor_task,"color",4096,NULL,4,&sensor_task_handle)==pdPASS);
 }
 bool color_sensor_probe(void) {
     if(!bus||!device||atomic_load(&running))return false;
@@ -70,8 +74,12 @@ bool color_sensor_probe(void) {
 }
 void color_sensor_start(uint8_t ir_pa) {
     xQueueReset(samples);atomic_store(&errors,0);atomic_store(&requested_pa,ir_pa);atomic_store(&active,false);atomic_store(&running,true);
+    if(sensor_task_handle)xTaskNotifyGive(sensor_task_handle);
 }
-void color_sensor_stop(void) {atomic_store(&running,false);xQueueReset(samples);}
+void color_sensor_stop(void) {
+    atomic_store(&running,false);xQueueReset(samples);
+    if(sensor_task_handle)xTaskNotifyGive(sensor_task_handle);
+}
 void color_sensor_set_ir(uint8_t ir_pa) {atomic_store(&requested_pa,ir_pa);}
 bool color_sensor_next(color_sample_t *out) {return samples&&xQueueReceive(samples,out,0)==pdTRUE;}
 unsigned color_sensor_errors(void) {return atomic_load(&errors);}

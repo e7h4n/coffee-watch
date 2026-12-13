@@ -22,6 +22,11 @@ void wifi_setup_reset(int reason);
 void wifi_setup_synced(uint8_t own_address_type);
 void wifi_setup_open(void);
 void wifi_setup_close(void);
+// On-demand Wi-Fi lease: starts Wi-Fi if needed and waits up to timeout_ms for an IP.
+// Always pair with wifi_setup_release(), even when acquire returns false.
+bool wifi_setup_acquire(uint32_t timeout_ms);
+void wifi_setup_release(void);
+bool wifi_setup_connected(void);
 #ifdef __cplusplus
 }
 #endif
