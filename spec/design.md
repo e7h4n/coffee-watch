@@ -49,9 +49,6 @@ business state or reset the 10-minute idle timer. No other device is queried.
 - `field`: label and value pair for TDS and reports.
 - `bottom`: shared press treatment, enabled state and fixed action region.
 - `highlights`: identical TDS/extraction pair on numerical and chart reports.
-- Stability bar: 216×12px capsule at (126,306), gray #4b5350 track and green
-  elapsed portion. Both ends use analytic antialiasing at native resolution.
-  Its progress comes exclusively from the notification-driven business window.
 - Connection, initialization and TDS waits use their text status without spinners.
 - Ready: static accent text; no outline, breathing animation, fabricated progress
   or countdown. It arms itself, so `Pour to start` (26) sits above it at y=124,
@@ -80,25 +77,13 @@ business state or reset the 10-minute idle timer. No other device is queried.
   title or hint text. Both charts span 2:30, then 4:00, 6:00 and further two-minute
   steps; the curve compresses rather than scrolls. Readings below 60 °C enter from
   the bottom edge; missing readings break the line.
-- Home: `Connect scale or color sensor` (26) at y=118 over two 320×72 tiles
-  (radius 18) at y=160 and y=248, Brew and Roast color (32) with their device state
-  (18). A connected device's tile is filled with the button color and an accent
-  label (accent fill while pressed); otherwise it is an outline with muted text.
-  Wi-Fi setup is the bottom action.
+- Home: `Connect scale` (40) centered at (234,233) with Wi-Fi / Dropbox setup as
+  the bottom action.
 - Two-scale brewing: `2 scales` (18) at y=66 on Ready and Brewing; Ratio, Bed and
   Out labels at x=120/234/348 with 34px values (Out in the beverage colour #78a39b);
   the beverage band (#29423f, edge #78a39b) sits in front of the water steps; a
   dashed beverage-colour line marks the drain start, labelled `Open` on the curve page.
 - Brewer carousel: cyclic positioning, scaling and easing with queued input.
-- Roast color pages: caption (26) at y=124, the index as the 90px hero at y=214
-  (live in foreground while measuring, accent once recorded), the group's readings
-  (26) at y=286 from the second reading on, the stability bar at its usual place,
-  and one status line (20) at y=332: calibration state, `Reading n of 3`, or the
-  SD, in accent when it asks for a retest. The warm-up countdown uses the hero
-  font. Calibration pages show `Place on baking soda` or `Hold still` (34) with
-  the bar following the placement window, then the steps; the bottom action is
-  Calibrate, Cancel or Done. The current group's Dropbox state (18) sits at y=66
-  under the battery, accent once saved.
 
 ## Motion
 

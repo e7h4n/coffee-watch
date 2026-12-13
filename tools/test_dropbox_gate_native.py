@@ -28,8 +28,8 @@ class DropboxGateTests(unittest.TestCase):
         state = src[src.index('static struct {\n    char id[64]'):src.index('static public_t view;')]
         queued = re.search(r'^typedef struct \{cw_dropbox_command_t[^\n]+', src, re.M).group()
         gates = src[src.index('static QueueHandle_t commands;'):src.index('static char response[')]
-        names = ['dropbox_setup_submit', 'dropbox_setup_record', 'dropbox_setup_color',
-                 'dropbox_setup_init', 'dropbox_task', 'upload_color']
+        names = ['dropbox_setup_submit', 'dropbox_setup_record',
+                 'dropbox_setup_init', 'dropbox_task']
         # Also check the actual cleanup/counter ordering, not a reimplementation.
         self.assertLess(src.index('mbedtls_platform_zeroize(&item,sizeof item);wipe_session();'),
                         src.index('finish_work();\n    }\n}\nvoid dropbox_setup_init'))

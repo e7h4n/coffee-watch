@@ -32,7 +32,7 @@
 // Private state belongs to one task. Public snapshots contain no credentials.
 typedef struct {char key[CW_DROPBOX_KEY_MAX+1],secret[CW_DROPBOX_SECRET_MAX+1],refresh[512];} account_t;
 typedef struct {char state[24],error[40];bool saved;uint32_t request;} public_t;
-typedef struct {cw_dropbox_command_t command;unsigned revision;bool brew,color;cw_brew_record_t record;rc_record_t color_record;cw_trace_snapshot_t *trace;} queued_command_t;
+typedef struct {cw_dropbox_command_t command;unsigned revision;bool brew;cw_brew_record_t record;cw_trace_snapshot_t *trace;} queued_command_t;
 typedef enum {UPLOAD_OK,UPLOAD_FAILED,UPLOAD_CONFLICT,UPLOAD_RESPONSE_INVALID,UPLOAD_HASH_MISMATCH} upload_result_t;
 static account_t account;
 // The record being written: its path, the rev Dropbox returned for our last upload and its trace.
@@ -42,7 +42,7 @@ static struct {
     char id[64],path[96],rev[64],created[21],trace_path[96];
     char json_hash[65],pending_hash[65];
     char trace_hash[65],trace_pending_hash[65],trace_rev[64];
-    unsigned authorization_revision,trace_samples,trace_revision;bool trace_truncated,color_pending;
+    unsigned authorization_revision,trace_samples,trace_revision;bool trace_truncated;
     // Confirmation of the current brew attempt, independent of cached trace ownership.
     bool brew_pending;
     int64_t captured_us;
@@ -64,7 +64,7 @@ static bool maintenance;
 
 // Only inspect worker-owned recovery state under admission with pending == 0.
 static bool retained_unsaved(void) {
-    return record_file.brew_pending||record_file.pending_hash[0]||record_file.trace_pending_hash[0]||record_file.color_pending;
+    return record_file.brew_pending||record_file.pending_hash[0]||record_file.trace_pending_hash[0];
 }
 bool dropbox_setup_unsaved(void) {
     if(!atomic_load(&admission_ready))return true;
@@ -274,9 +274,6 @@ static upload_result_t upload(const char *path,const char *mode,const char *data
     // A malformed/unverified response must not corrupt our last owned revision.
     snprintf(rev,rev_size,"%s",returned_rev);return UPLOAD_OK;
 }
-static const char *upload_error(upload_result_t r,const char *failed,const char *conflict,const char *invalid,const char *mismatch) {
-    return r==UPLOAD_OK?NULL:r==UPLOAD_CONFLICT?conflict:r==UPLOAD_RESPONSE_INVALID?invalid:r==UPLOAD_HASH_MISMATCH?mismatch:failed;
-}
 static bool verify_dropbox(void) {
     const char *content="{\"schema\":1,\"application\":\"coffee-watch\",\"purpose\":\"connection-check\"}\n";char rev[64];
     return upload("/connection-check.json","\"overwrite\"",content,strlen(content),rev,sizeof rev)==UPLOAD_OK;
@@ -421,38 +418,6 @@ static void run_diagnostic(void) {
     clear_record();record_file=saved;diagnostic=false;
     set_state(error?"failed":"connected",error);
 }
-static void color_status(const rc_record_t *r,cw_record_sync_t state,const char *path,const char *error) {
-    cw_record_status_t status={.state=state,.revision=r->revision};
-    snprintf(status.id,sizeof status.id,"%.63s",r->id);snprintf(status.path,sizeof status.path,"%s",path?path:"");snprintf(status.error,sizeof status.error,"%s",error?error:"");
-    ESP_LOGI("record","color id=%s revision=%u state=%u path=%s error=%s",status.id,status.revision,state,status.path,status.error);demo_record_status(&status);
-}
-// A roast-color group is one document per group, replaced whole after each reading.
-// After this watch has written it, updates name that exact revision; before that
-// (or after a failed first upload) the path, unique to this boot, is overwritten.
-static void upload_color(const rc_record_t *r) {
-    char path[96]="",json[1536],rev[64]="",mode[96];const char *error=NULL;
-    color_status(r,CW_RECORD_SAVING,NULL,NULL);
-    if(!load()) {error="authorize_first";goto finished;}
-    if(!clock_ready()) {error="clock_sync_failed";goto finished;}
-    if(!current()) {error="authorization_changed";goto finished;}
-    if(!refresh()) {error="refresh_failed";goto finished;}
-    bool exists=record_file.path[0]&&record_file.rev[0]&&!strcmp(record_file.id,r->id)&&record_file.authorization_revision==active_revision;
-    if(exists) {
-        snprintf(path,sizeof path,"%s",record_file.path);
-        snprintf(mode,sizeof mode,"{\".tag\":\"update\",\"update\":\"%s\"}",record_file.rev);
-    } else {
-        clear_record();snprintf(record_file.id,sizeof record_file.id,"%.63s",r->id);record_file.authorization_revision=active_revision;
-        snprintf(path,sizeof path,"/roast-color-%.63s.json",r->id);snprintf(mode,sizeof mode,"\"overwrite\"");
-    }
-    struct timeval wall;gettimeofday(&wall,NULL);
-    int64_t offset=(int64_t)wall.tv_sec*1000000+wall.tv_usec-esp_timer_get_time();
-    if(rc_record_json(r,offset,json,sizeof json)<0) {error="record_invalid";goto finished;}
-    error=upload_error(upload(path,mode,json,strlen(json),rev,sizeof rev),"record_upload_failed","record_changed_elsewhere","record_response_invalid","record_readback_failed");
-    if(!error) {snprintf(record_file.path,sizeof record_file.path,"%s",path);snprintf(record_file.rev,sizeof record_file.rev,"%s",rev);}
-finished:
-    record_file.color_pending=error!=NULL;
-    color_status(r,error?CW_RECORD_FAILED:CW_RECORD_SAVED,path,error);
-}
 static void finish_auth(void) {
     if(!store(false)) {set_state("failed","storage_error");return;}
     set_state("verifying",NULL);
@@ -483,13 +448,10 @@ static void dropbox_task(void *arg) {
     queued_command_t item;
     for(;;) {
         if(xQueueReceive(commands,&item,portMAX_DELAY)!=pdTRUE)continue;
-        bool stale=(item.color||item.brew)&&item.revision!=atomic_load(&revision);
-        bool need_wifi=!stale&&(item.color||item.brew||item.command.op==1||item.command.op==3||item.command.op==4);
+        bool stale=item.brew&&item.revision!=atomic_load(&revision);
+        bool need_wifi=!stale&&(item.brew||item.command.op==1||item.command.op==3||item.command.op==4);
         if(need_wifi)(void)wifi_setup_acquire(15000);
-        if(item.color) {
-            if(item.revision!=atomic_load(&revision))color_status(&item.color_record,CW_RECORD_FAILED,NULL,"authorization_changed");
-            else {active_revision=item.revision;wipe_session();upload_color(&item.color_record);}
-        } else if(item.brew) {
+        if(item.brew) {
             if(item.revision!=atomic_load(&revision))record_status(&item.record,CW_RECORD_FAILED,NULL,"authorization_changed");
             else {active_revision=item.revision;wipe_session();upload_record(&item.record,item.trace);item.trace=NULL;}
             free(item.trace);item.trace=NULL;
@@ -550,23 +512,6 @@ bool dropbox_setup_record(const cw_brew_record_t *record,cw_trace_snapshot_t *tr
     queued_command_t item={.revision=item_revision,.brew=true,.record=*record,.trace=trace};
     bool ok=enqueue_work(&item);
     if(!ok) {free(trace);record_status(record,CW_RECORD_FAILED,NULL,"record_queue_full");finish_work();}
-    return ok;
-}
-bool dropbox_setup_color(const rc_record_t *record) {
-    const char *error=NULL;
-    unsigned item_revision=0;
-    if(!atomic_load(&admission_ready))error="record_queue_full";
-    else {
-        xSemaphoreTake(admission,portMAX_DELAY);
-        if(maintenance)error="maintenance_busy";
-        else if(!atomic_load(&have_credentials))error="authorize_first";
-        else {reserve_work();item_revision=atomic_load(&revision);}
-        xSemaphoreGive(admission);
-    }
-    if(error) {color_status(record,CW_RECORD_FAILED,NULL,error);return false;}
-    queued_command_t item={.revision=item_revision,.color=true,.color_record=*record};
-    bool ok=enqueue_work(&item);
-    if(!ok) {color_status(record,CW_RECORD_FAILED,NULL,"record_queue_full");finish_work();}
     return ok;
 }
 int dropbox_setup_status(char *out,int capacity) {

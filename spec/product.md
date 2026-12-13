@@ -6,10 +6,10 @@ M5Stack StopWatch (468×466 framebuffer), Timemore Black Mirror 2 (TES008)
 dual-sensor scale, the bed probe, and DiFluid RS v002-005. Brewers: V60, Switch,
 AeroPress, and Hoop.
 
-0. Home: the Black Mirror 2 link (or, for [roast color](colorimeter.md), the
-   color sensor) arriving first opens its product. Holding both keys 900 ms
-   returns Home from any page; a scale still connected is then a Brew tile
-   rather than an automatic entry.
+0. Home: **Connect scale** with Wi-Fi / Dropbox setup at the bottom. Connecting
+   the Black Mirror 2 opens the brewer carousel automatically. Holding both keys
+   900 ms ends the current brew session from any page and returns to the brewer
+   carousel (or Connect scale if disconnected).
 1. Connect the Black Mirror 2 and select a brewer. RS is not needed yet.
 2. Confirming a brewer enters **Ready** directly with dual-sensor pour detection
    armed and no commands sent to the scale.
@@ -99,7 +99,7 @@ interrupts an active brew.
 
 ## Wi-Fi settings
 
-Only the idle connection screen and Home offer a Wi-Fi / Dropbox setup bottom
+Only the idle Connect scale screen offers a Wi-Fi / Dropbox setup bottom
 action. Settings are a modal screen with a six-digit Bluetooth pairing code,
 network status and Close action. Chrome's static setup page writes credentials
 over authenticated BLE. Detailed behavior and protocol are specified in

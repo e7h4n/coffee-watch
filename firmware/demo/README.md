@@ -31,11 +31,6 @@ The bed probe uses the back header: G8 is the NTC node (3V3 → 10 kΩ → G8 �
 100 kΩ B3950 NTC → GND) and G9 is a 3V3/2 reference. Serial command `probe`
 prints the current temperature, voltages and trace state.
 
-Home (`app_mode` component) picks the product: a Black Mirror 2 link opens the
-brew assistant, a MAX30101 roast-color sensor on G5 (SDA) / G6 (SCL) opens roast
-color mode (`main/color_mode.cpp`, `main/color_sensor.c`); see
-[Roast color mode](../../spec/colorimeter.md).
-
 The Black Mirror 2 (`firmware/components/timemore_bm2`) is matched by advertised
 name (`Timemore Scale` / `Black Mirror`) and reconnects automatically; DiFluid
 RS targets the verified peer address in `transport.c`.
@@ -67,14 +62,14 @@ RS targets the verified peer address in `transport.c`.
   the dry coffee dose by 0.5 g.
 - Hold Next 650 ms: Back (Ready → Brewer; Brew → discards and re-arms Ready;
   Waiting TDS → Brew, or Home if the scale is off).
-- Hold both keys 900 ms on any page: Home (ends the brew session or leaves roast
-  color). Chord consumes short actions.
+- Hold both keys 900 ms on any page: Home (ends the brew session). Chord consumes
+  short actions.
 - Result pages: advance every 5 seconds; swipe or short Next turns manually.
 
 ## Development console
 
 `status`, `scales`, `probe`, `screen`, `home`, `next`, `select`,
-`dose+`, `dose-`, `back`, `mode`, `open brew`, `open color`, `netstatus`,
+`dose+`, `dose-`, `back`, `netstatus`,
 `dropbox status`, `dropbox check`, `dropbox test`, `record status`,
 `record backups`, and `update status`.
 

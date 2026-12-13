@@ -5,7 +5,6 @@
 #include "dropbox_packet.h"
 #include "brew_record.h"
 #include "brew_trace.h"
-#include "roast_color.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -25,8 +24,8 @@ void dropbox_setup_maintenance_end(void);
 bool dropbox_setup_busy(void);
 // Conservative pending-upload signal: true while uninitialized/queued/active
 // (worker-owned recovery state cannot yet be inspected), or when an idle worker
-// retains an unconfirmed brew attempt, unresolved upload hashes, or failed color
-// upload. A trace cached after confirmed CSV + draft JSON does not block admission;
+// retains an unconfirmed brew attempt or unresolved upload hashes.
+// A trace cached after confirmed CSV + draft JSON does not block admission;
 // every owned resumed/final attempt blocks again until its JSON is confirmed,
 // even on pre-network failure with empty pending hashes. Does not count maintenance
 // alone. No automatic discard is implied by either query.
@@ -36,12 +35,9 @@ bool dropbox_setup_unsaved(void);
 // EVERY non-complete draft, including resumed drafts: newer same-ID snapshots
 // replace retained trace and safely update the remote CSV. Pass NULL for complete.
 // No reboot persistence; a
-// different brew, color group or authorization change replaces this slot.
+// different brew or authorization change replaces this slot.
 bool dropbox_setup_record(const cw_brew_record_t *record,cw_trace_snapshot_t *trace);
 void demo_record_status(const cw_record_status_t *status);
-// Roast-color group: /roast-color-<id>.json, rewritten whole after every reading.
-// Status arrives through demo_record_status like a brew record.
-bool dropbox_setup_color(const rc_record_t *record);
 // op 4: asynchronous full synthetic dual-scale connection check (~2000 samples,
 // CSV + draft + final) under /connection-check-* filenames, with diagnostic labels
 // in JSON. Restores live brew bookkeeping and never calls demo_record_status.

@@ -14,12 +14,11 @@ ESP Hub manages Wi-Fi on this build. Hold Select for three seconds during applic
 
 ## Home
 
-The watch starts on Home: **Connect scale or color sensor**, a Brew and a Roast
-color tile, and Wi-Fi setup. Whichever connects first picks the product: the scale
-opens the brew assistant, the RoastWatch color sensor opens roast color mode. Hold
-both keys for 0.9 s on any page to return Home; a device that is still connected is
-then offered as a lit tile instead of reopening by itself. Wi-Fi and Dropbox are
-shared by both.
+The watch starts on **Connect scale** with a Wi-Fi / Dropbox setup button at the
+bottom. Connecting the Black Mirror 2 opens the brewer carousel automatically.
+Hold both keys for 0.9 s on any page to end the current brew session and return
+to the start (the brewer carousel if the scale is still connected, or Connect
+scale otherwise).
 
 ## From brewing to a report
 
@@ -77,23 +76,11 @@ this interval. Shutdown is suspended while an update check/download is busy.
 | Timemore Black Mirror 2 (TES008) | Dual-sensor total & cup weight | 2 kg / 0.1 g; `181D`/`2A9D` 9-byte dual-channel notifications from community reverse engineering (hardware acceptance pending) |
 | DiFluid RS | TDS measurement | Firmware v002-005 |
 | Bed probe | Brew start and temperature trace | 100 kΩ B3950 NTC on G8, G9 = 3V3/2 reference |
-| SparkFun SEN-16474 (MAX30101) | Roast color mode, on the RoastWatch adapter | G5 = SDA, G6 = SCL; not yet validated on hardware |
 
 The firmware connects to a Timemore Black Mirror 2 by advertised name
 (`Timemore Scale` / `Black Mirror`) and to the configured DiFluid RS peer address
 in `transport.c`. Earlier single-scale, BOOKOO, and Lefu CK811 paths have been
 removed so dual-sensor Black Mirror 2 brewing is the only scale mode.
-
-## Roast color mode
-
-Attach the RoastWatch adapter with its MAX30101 sensor and Home opens roast color
-mode. Place it on a
-scraped-flat sample cup: each placement records one reading after 2 stable
-seconds, and three placements give the mean and its spread. Calibrate once on
-fresh baking soda, which sets the IR LED so it reads 230. Every reading is
-uploaded to Dropbox over the saved Wi-Fi as that group's JSON record. The index uses the
-open-source Roast Meter's sensor settings and formula; it ranks your own roasts
-and is not an Agtron value. See [Roast color mode](spec/colorimeter.md).
 
 ## Standalone Wi-Fi setup
 
@@ -110,7 +97,7 @@ for future local data**. The standalone build has no on-watch update controls.
 
 New OTA boots are confirmed only after a rendered UI, successful NVS startup and
 ten seconds of watchdog-monitored main-loop health; otherwise the bootloader can
-roll back on reset. Wi-Fi, scales and optional color hardware are not health gates.
+roll back on reset. Wi-Fi and scales are not health gates.
 Updates use verified HTTPS plus strict image identity, size and SHA-256 checks,
 **not a publisher signature**. No Secure Boot or eFuse changes are made.
 
@@ -143,7 +130,6 @@ or deliberately migrate every required setting before packaging. See the
 
 - [Visual system and shared components](spec/design.md)
 - [Product behavior and interactions](spec/product.md)
-- [Roast color mode](spec/colorimeter.md)
 - [Two-scale brewing](spec/two-scales.md)
 - [Wi-Fi setup and provisioning](spec/wifi.md)
 - [Firmware OTA, initial USB migration and recovery](spec/firmware-update.md)
