@@ -21,16 +21,19 @@ AeroPress, and Hoop.
    - There is no Start button: just pour. The brew starts when the bed probe
      rises ≥3.0 °C above its 3 s median and either channel rises ≥0.5 g within
      1.5 s—or, when no valid bed reading has arrived for at least 2 s, on
-     successive ≥0.3 g rises on either channel against both channels' pre-pour
-     plateaus.
+     sustained in-band flow (`0.3–40.0 g/s`, ≥4 rising frames over ≥0.5 s,
+     ≥1.5 g cumulative gain) on either channel against both channels' pre-pour
+     plateaus, with brew time backdated to the first ≥0.3 g rise.
    - When pouring starts (`Ready → Brew`), the dose is frozen for the brew and
      persisted to NVS.
 3. While brewing, the watch shows added water (ml) largest, then Ratio, live
    bed-probe temperature, and Out flow (g/s), a dual-channel chart (water steps,
    beverage band, temperature curve, and Open marker for Switch/AeroPress), and
-   elapsed brew time. There is no Stop button: lifting the dripper ends the brew
-   and transitions straight to **Waiting TDS**. Back during brewing discards a
-   false start and re-arms Ready immediately.
+   elapsed brew time. There is no Stop button: lifting the dripper or lifting
+   the server (once ≥15 g beverage has drained) ends the brew, freezes the
+   settled water/beverage/time immediately, and transitions straight to
+   **Waiting TDS**. Back during brewing discards a false start and re-arms
+   Ready immediately.
 4. Connect DiFluid RS and accept a fresh normal measurement to produce the
    numerical report and Golden Cup chart.
 5. Result pages: Waiting TDS shows its summary and the brew curve; the report

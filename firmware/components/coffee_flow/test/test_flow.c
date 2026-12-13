@@ -71,14 +71,15 @@ int main(void) {
     assert(f.result.elapsed_ms>11000&&f.duo.open_valid);
     // Dose adjustment is ignored outside Ready and cannot rewrite a running/settled brew.
     assert(!cw_adjust_dose(&f,1)&&f.dose_cg==1500);
-    // Late drips raise beverage; pouring more water resumes the brew.
-    bm2_ticks(&f,7,228000,59100,80.f,5);
-    assert(f.beverage_cg==19100&&f.stage==CW_TDS);
-    bm2_ticks(&f,7,276000,59100,80.f,8);
+    // Settled result stays frozen on Waiting TDS (late drips / server handling ignored).
+    bm2_ticks(&f,7,228000,59500,80.f,5);
+    assert(f.beverage_cg==19000&&f.stage==CW_TDS);
+    // Explicit Back returns to Brew; re-lifting settles with updated water/beverage.
+    cw_back(&f);
     assert(f.stage==CW_BREW&&!f.result_valid);
-    bm2_ticks(&f,7,276000,59100,80.f,40);
-    bm2_ticks(&f,7,231000,59100,80.f,12);
-    assert(f.stage==CW_TDS&&f.result.water_cg==26000);
+    bm2_ticks(&f,7,276000,59100,80.f,35);
+    bm2_ticks(&f,7,231000,59100,80.f,15);
+    assert(f.stage==CW_TDS&&f.result.water_cg==26000&&f.beverage_cg==19100);
     // Scale can power off in Waiting TDS without interrupting RS measurement.
     cw_scale_link(&f,false,7);
     assert(f.stage==CW_TDS&&!f.interrupted);
@@ -131,21 +132,26 @@ int main(void) {
     // Stale epoch is ignored.
     cw_scale_weights(&f,6,250500,40000,us);assert(f.stage==CW_READY);
     int64_t onset=us;
-    cw_scale_weights(&f,7,250030,40000,us);assert(f.stage==CW_READY);
-    us+=200000;
-    cw_scale_weights(&f,7,250060,40000,us);
-    assert(f.stage==CW_BREW&&f.onset_us==onset&&f.duo.total==0&&cw_brew_water(&f)==60);
+    cw_scale_weights(&f,7,250050,40000,us);assert(f.stage==CW_READY);
+    us+=200000;cw_scale_weights(&f,7,250100,40000,us);assert(f.stage==CW_READY);
+    us+=200000;cw_scale_weights(&f,7,250150,40000,us);assert(f.stage==CW_READY);
+    us+=200000;cw_scale_weights(&f,7,250200,40000,us);
+    assert(f.stage==CW_BREW&&f.onset_us==onset&&f.duo.total==0&&cw_brew_water(&f)==200);
     scenarios++;
 
-    // 6. Brief probe dropout still requires heat; after 2 s missing, weight starts brew.
+    // 6. Brief probe dropout still requires heat; after 2 s missing, sustained flow starts brew.
     ready_brewer(&f,CW_V60,1500);
     bm2_ticks(&f,7,250000,40000,30.f,30);
     for(int i=1;i<=6;i++)bm2_tick(&f,7,250000+i*100,40000,i<=3?30.f:NAN);
     assert(f.stage==CW_READY&&!f.interrupted);
     bm2_ticks(&f,7,250000,40000,NAN,25);
+    // Two tiny rises (+0.3 g each) must no longer false-start.
     bm2_tick(&f,7,250030,40000,NAN);
     bm2_tick(&f,7,250060,40000,NAN);
-    assert(f.stage==CW_BREW&&f.duo.total==0&&cw_brew_water(&f)==60);
+    assert(f.stage==CW_READY);
+    bm2_ticks(&f,7,250000,40000,NAN,15);
+    for(int i=1;i<=6;i++)bm2_tick(&f,7,250000+i*50,40000,NAN);
+    assert(f.stage==CW_BREW&&f.duo.total==0&&cw_brew_water(&f)==300);
     scenarios++;
 
     // 7. Disconnect before pour returns to carousel; mid-brew interrupts.
@@ -154,7 +160,7 @@ int main(void) {
     assert(f.stage==CW_BREWER&&!f.interrupted&&!f.scale_ready);
     cw_scale_link(&f,true,8);cw_choose(&f,CW_HOOP);
     bm2_ticks(&f,8,250000,40000,NAN,25);
-    bm2_tick(&f,8,250040,40000,NAN);bm2_tick(&f,8,250090,40000,NAN);
+    for(int i=1;i<=6;i++)bm2_tick(&f,8,250000+i*50,40000,NAN);
     assert(f.stage==CW_BREW);
     cw_scale_link(&f,false,8);
     assert(f.interrupted&&!strcmp(f.error,"Scale disconnected"));
