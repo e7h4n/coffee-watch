@@ -22,9 +22,16 @@
 #define CW_DUO_LIFT_CG 3000           // a settled water level 30 g lower: dripper lifted
 #define CW_DUO_SETTLE_US 1000000      // settled: 1 s within 0.2 g
 #define CW_DUO_SETTLE_CG 20
+#define CW_DUO_START_FLOW_MIN_CGPS 30    // probe-less start bandpass lower bound: 0.3 g/s (blocks drift)
+#define CW_DUO_START_FLOW_MAX_CGPS 4000  // probe-less start bandpass upper bound: 40.0 g/s (blocks bumps/placement)
+#define CW_DUO_START_FRAMES 4            // minimum consecutive in-band rising frames (including onset)
+#define CW_DUO_START_US 500000           // minimum sustained flow duration: 0.5 s from onset
+#define CW_DUO_START_GAIN_CG 150         // minimum cumulative water gain: 1.5 g above zero
+#define CW_DUO_START_STALL_US 300000     // flat reading >= 0.3 s resets start candidate
+#define CW_DUO_START_ONSET_MAX_CG 1500   // max single onset jump after >1 s quiet gap: 15.0 g
 typedef struct {int64_t us;int32_t cg;} cw_duo_sample_t;
 typedef struct {cw_duo_sample_t s[CW_DUO_HISTORY];unsigned count,next;} cw_duo_ring_t;
-typedef struct {int64_t onset_us;int32_t first_cg,zero[CW_DUO_SCALES];} cw_duo_rise_t;
+typedef struct {int64_t onset_us,last_us;int32_t last_cg,zero[CW_DUO_SCALES];unsigned frames;} cw_duo_rise_t;
 typedef enum {CW_DUO_ARMED,CW_DUO_BREWING,CW_DUO_ENDED} cw_duo_phase_t;
 typedef enum {CW_DUO_WAIT,CW_DUO_START,CW_DUO_NO_ZERO} cw_duo_start_t;
 typedef enum {CW_DUO_NONE,CW_DUO_LIFTED,CW_DUO_RESUMED} cw_duo_event_t;

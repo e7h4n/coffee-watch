@@ -22,7 +22,7 @@ def run(name, sources, includes, expected):
 class DualScaleNativeTests(unittest.TestCase):
     def test_two_scale_brew_logic(self):
         self.assertTrue(run('test_duo', ['coffee_flow/duo.c', 'coffee_flow/pour.c', 'coffee_flow/test/test_duo.c'],
-                            ['coffee_flow/include'], '17 duo scenarios passed'))
+                            ['coffee_flow/include'], '18 duo scenarios passed'))
 
     def test_timemore_bm2_frames(self):
         self.assertTrue(run('test_timemore_bm2',

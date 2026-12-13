@@ -196,23 +196,64 @@ static void synchronized_bm2_packets(void) {
     assert(cw_duo_ready_weights(&d,t,250050,40000,true)==CW_DUO_WAIT);t+=200000;
     assert(cw_duo_ready_weights(&d,t,250000,40000,true)==CW_DUO_WAIT);t+=200000;
     for(int i=0;i<8;i++,t+=200000)assert(cw_duo_ready_weights(&d,t,250000,40000,true)==CW_DUO_WAIT);
-    // Two consecutive rises on channel 0 start the brew without a probe.
-    int64_t onset=t;
+    // Two small rises (+0.4 g, +0.6 g) followed by a stall must not start.
     assert(cw_duo_ready_weights(&d,t,250040,40000,true)==CW_DUO_WAIT);t+=200000;
-    assert(cw_duo_ready_weights(&d,t,250100,40000,true)==CW_DUO_START);
-    assert(d.phase==CW_DUO_BREWING&&d.total==0&&d.onset_us==onset&&d.water_cg==100&&d.out_cg==0);
+    assert(cw_duo_ready_weights(&d,t,250100,40000,true)==CW_DUO_WAIT);t+=200000;
+    for(int i=0;i<8;i++,t+=200000)assert(cw_duo_ready_weights(&d,t,250100,40000,true)==CW_DUO_WAIT);
+    // Sustained 5 Hz pour (3 g/s: +0.6 g per 200 ms for 4 frames / 0.6 s, +2.4 g) starts and backdates onset.
+    int64_t onset=t;
+    assert(cw_duo_ready_weights(&d,t,250160,40000,true)==CW_DUO_WAIT);t+=200000;
+    assert(cw_duo_ready_weights(&d,t,250220,40000,true)==CW_DUO_WAIT);t+=200000;
+    assert(cw_duo_ready_weights(&d,t,250280,40000,true)==CW_DUO_WAIT);t+=200000;
+    assert(cw_duo_ready_weights(&d,t,250340,40000,true)==CW_DUO_START);
+    assert(d.phase==CW_DUO_BREWING&&d.total==0&&d.onset_us==onset&&d.water_cg==240&&d.out_cg==0);
     t+=200000;
     // Pour to 220 g, drain to 190 g, then lift dripper (only channel 0 drops).
-    for(int i=1;i<=11;i++,t+=200000) {cw_duo_weights(&d,t,250000+i*2000,40000);assert(cw_duo_step(&d,t)==CW_DUO_NONE);}
-    for(int i=1;i<=19;i++,t+=200000) {cw_duo_weights(&d,t,272000,40000+i*1000);assert(cw_duo_step(&d,t)==CW_DUO_NONE);}
-    for(int i=0;i<10;i++,t+=200000) {cw_duo_weights(&d,t,272000,59000);assert(cw_duo_step(&d,t)==CW_DUO_NONE);}
+    for(int i=1;i<=11;i++,t+=200000) {cw_duo_weights(&d,t,250100+i*2000,40000);assert(cw_duo_step(&d,t)==CW_DUO_NONE);}
+    for(int i=1;i<=19;i++,t+=200000) {cw_duo_weights(&d,t,272100,40000+i*1000);assert(cw_duo_step(&d,t)==CW_DUO_NONE);}
+    for(int i=0;i<10;i++,t+=200000) {cw_duo_weights(&d,t,272100,59000);assert(cw_duo_step(&d,t)==CW_DUO_NONE);}
     // Slow drip: 0.1 g rise after >=1 s while water is quiet produces one hint.
     unsigned before=d.slow_drip_seq;
-    cw_duo_weights(&d,t,272000,59010);assert(cw_duo_step(&d,t)==CW_DUO_NONE);
+    cw_duo_weights(&d,t,272100,59010);assert(cw_duo_step(&d,t)==CW_DUO_NONE);
     assert(d.slow_drip_seq==before+1);t+=200000;
     int64_t lift_us=t;cw_duo_event_t ev=CW_DUO_NONE;
-    for(int i=0;i<8&&ev==CW_DUO_NONE;i++,t+=200000) {cw_duo_weights(&d,t,230000,59010);ev=cw_duo_step(&d,t);}
+    for(int i=0;i<8&&ev==CW_DUO_NONE;i++,t+=200000) {cw_duo_weights(&d,t,230100,59010);ev=cw_duo_step(&d,t);}
     assert(ev==CW_DUO_LIFTED&&d.end_us==lift_us&&d.end_water==22000&&d.end_out==19010);
+    scenarios++;
+}
+static void probeless_flow_bandpass(void) {
+    cw_duo_t d;cw_duo_reset(&d);cw_duo_rearm(&d);
+    int64_t t=1000000;
+    // 10 Hz steady plateau.
+    for(int i=0;i<20;i++,t+=100000)assert(cw_duo_ready_weights(&d,t,250000,40000,true)==CW_DUO_WAIT);
+    // Placing a dripper/object: >40 g/s impact (+50 g/s = +5 g per 100 ms) must never start.
+    for(int i=1;i<=6;i++,t+=100000)assert(cw_duo_ready_weights(&d,t,250000+i*500,40000,true)==CW_DUO_WAIT);
+    assert(d.phase==CW_DUO_ARMED);
+    // Re-settle at new plateau 253000 (2530 g).
+    for(int i=0;i<15;i++,t+=100000)assert(cw_duo_ready_weights(&d,t,253000,40000,true)==CW_DUO_WAIT);
+    // Placing a filter paper (+1.2 g over 200 ms then flat) must not start.
+    assert(cw_duo_ready_weights(&d,t,253070,40000,true)==CW_DUO_WAIT);t+=100000;
+    assert(cw_duo_ready_weights(&d,t,253120,40000,true)==CW_DUO_WAIT);t+=100000;
+    for(int i=0;i<15;i++,t+=100000)assert(cw_duo_ready_weights(&d,t,253120,40000,true)==CW_DUO_WAIT);
+    assert(d.phase==CW_DUO_ARMED);
+    // Drift below 0.3 g/s (+0.1 g every 500 ms = 0.2 g/s) must not start.
+    int32_t drift=253120;
+    for(int i=0;i<40;i++,t+=100000) {
+        if(i>0&&i%5==0)drift+=10;
+        assert(cw_duo_ready_weights(&d,t,drift,40000,true)==CW_DUO_WAIT);
+    }
+    assert(d.phase==CW_DUO_ARMED);
+    // Re-settle and test slow quantized pour (~0.5 g/s: +0.1 g every 200 ms with flat 100 ms ticks).
+    for(int i=0;i<15;i++,t+=100000)assert(cw_duo_ready_weights(&d,t,drift,40000,true)==CW_DUO_WAIT);
+    int32_t base=drift;
+    int64_t expected_onset=0;
+    cw_duo_start_t res=CW_DUO_WAIT;
+    for(int i=1;i<=40&&res==CW_DUO_WAIT;i++,t+=100000) {
+        int32_t w=base+(i/2)*10;
+        if(!expected_onset&&w-base>=CW_POUR_ONSET_CG)expected_onset=t;
+        res=cw_duo_ready_weights(&d,t,w,40000,true);
+    }
+    assert(res==CW_DUO_START&&d.phase==CW_DUO_BREWING&&d.onset_us==expected_onset&&d.water_cg>=CW_DUO_START_GAIN_CG);
     scenarios++;
 }
 int main(void) {
@@ -220,7 +261,7 @@ int main(void) {
     switch_brew(1,false,true);switch_brew(0,false,true);
     v60_brew();swap_roles();lift();after_end();no_zero();no_water();
     slow_drips();server_not_dripper();held_lift();stale_cup_lift();lift_threshold_jitter();
-    synchronized_bm2_packets();
+    synchronized_bm2_packets();probeless_flow_bandpass();
     printf("%d duo scenarios passed\n",scenarios);
     return 0;
 }

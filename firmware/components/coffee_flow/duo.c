@@ -175,25 +175,57 @@ static bool weight_zero(const cw_duo_t *d, unsigned scale, int64_t us, int32_t *
     }
     return cw_pour_zero(&d->pour[scale], us, zero, NULL);
 }
+static bool in_start_band(int64_t dg, int64_t dt) {
+    if (dg <= 0 || dt <= 0) return false;
+    int64_t flow = dg * 1000000 / dt;
+    return flow >= CW_DUO_START_FLOW_MIN_CGPS && flow <= CW_DUO_START_FLOW_MAX_CGPS;
+}
 static bool weight_confirms_pour(cw_duo_t *d, unsigned scale, int64_t us, int32_t cg) {
     cw_duo_rise_t *rise = &d->rise[scale];
-    if (us - rise->onset_us > CW_POUR_CONFIRM_US ||
-        (int64_t)rise->first_cg - cg > CW_POUR_SPREAD_CG) {
-        rise->onset_us = 0;
-    }
-    if (!d->raw_valid[scale] || cg <= d->raw[scale]) return false;
-    if (rise->onset_us) return (int64_t)cg - rise->first_cg >= CW_POUR_ONSET_CG;
+    if (!d->raw_valid[scale]) return false;
 
-    // Freeze both zeros at the first rise. A closed valve can leave the cup
-    // perfectly still; confirmation must come from another real rising packet.
+    if (rise->frames) {
+        int64_t dt = us - rise->last_us;
+        int64_t dg = (int64_t)cg - rise->last_cg;
+        if (dt <= 0) return false;
+        if (dg == 0) {
+            if (dt >= CW_DUO_START_STALL_US) rise->frames = 0;
+            return false;
+        }
+        if (dt <= CW_POUR_GAP_US && in_start_band(dg, dt)) {
+            rise->last_us = us;
+            rise->last_cg = cg;
+            rise->frames++;
+            return rise->frames >= CW_DUO_START_FRAMES &&
+                   us - rise->onset_us >= CW_DUO_START_US &&
+                   (int64_t)cg - rise->zero[scale] >= CW_DUO_START_GAIN_CG;
+        }
+        // Any out-of-band step (drop, >40 g/s impact, <0.3 g/s drift, or >1 s gap) resets.
+        rise->frames = 0;
+        if (dt <= CW_POUR_GAP_US) return false;
+    }
+
+    // Freeze both zeros at the first in-band rise above the pre-pour plateau.
+    int64_t step_dg = (int64_t)cg - d->raw[scale];
+    int64_t step_dt = us - d->raw_us[scale];
+    if (step_dg <= 0 || step_dt <= 0) return false;
+    if (step_dt <= CW_POUR_GAP_US) {
+        if (!in_start_band(step_dg, step_dt)) return false;
+    } else if (step_dg > CW_DUO_START_ONSET_MAX_CG) {
+        return false;
+    }
+
     unsigned other = 1 - scale;
     if (!weight_zero(d, scale, us, &rise->zero[scale])) return false;
     int64_t previous = (int64_t)d->raw[scale] - rise->zero[scale];
+    int64_t delta = (int64_t)cg - rise->zero[scale];
     if (previous >= -CW_POUR_SPREAD_CG && previous <= CW_POUR_SPREAD_CG &&
-        (int64_t)cg - rise->zero[scale] >= CW_POUR_ONSET_CG &&
+        delta >= CW_POUR_ONSET_CG &&
         weight_zero(d, other, us, &rise->zero[other])) {
-        rise->first_cg = cg;
         rise->onset_us = us;
+        rise->last_us = us;
+        rise->last_cg = cg;
+        rise->frames = 1;
     }
     return false;
 }
