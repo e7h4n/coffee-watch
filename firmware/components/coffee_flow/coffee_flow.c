@@ -78,14 +78,9 @@ static void dual_step(cw_flow_t *s,int64_t us,cw_duo_start_t start) {
         s->onset_us=s->duo.onset_us;s->brew_dose_cg=s->dose_cg;s->brew_dose_valid=true;
         s->result_valid=false;s->beverage_valid=false;change(s,CW_BREW);return;
     }
-    if(s->stage!=CW_BREW&&s->stage!=CW_TDS)return;
+    if(s->stage!=CW_BREW)return;
     cw_duo_event_t e=cw_duo_step(&s->duo,us);
-    if(s->stage==CW_BREW&&e==CW_DUO_LIFTED) {dual_result(s,us);return;}
-    if(s->stage!=CW_TDS)return;
-    if(e==CW_DUO_RESUMED) {s->result_valid=false;s->beverage_valid=false;change(s,CW_BREW);return;}
-    // Late drips until TDS arrives, unless the server was lifted.
-    int32_t beverage=cw_mass_cg(s->duo.end_out);
-    if(beverage>s->beverage_cg)s->beverage_cg=beverage;
+    if(e==CW_DUO_LIFTED)dual_result(s,us);
 }
 static bool no_recent_probe(const cw_flow_t *s,int64_t us) {
     return !s->probe_last_valid_us||us-s->probe_last_valid_us>=2000000;
@@ -128,6 +123,6 @@ void cw_back(cw_flow_t *s) {
     if(s->stage==CW_BREW) {s->result_valid=false;cw_duo_rearm(&s->duo);change(s,CW_READY);return;}
     if(s->stage==CW_TDS) {
         if(!s->scale_ready) {cw_home(s);return;}
-        s->duo.phase=CW_DUO_BREWING;s->result_valid=false;s->beverage_valid=false;change(s,CW_BREW);
+        cw_duo_resume_brew(&s->duo);s->result_valid=false;s->beverage_valid=false;change(s,CW_BREW);
     }
 }

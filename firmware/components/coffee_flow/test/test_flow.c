@@ -71,14 +71,15 @@ int main(void) {
     assert(f.result.elapsed_ms>11000&&f.duo.open_valid);
     // Dose adjustment is ignored outside Ready and cannot rewrite a running/settled brew.
     assert(!cw_adjust_dose(&f,1)&&f.dose_cg==1500);
-    // Late drips raise beverage; pouring more water resumes the brew.
-    bm2_ticks(&f,7,228000,59100,80.f,5);
-    assert(f.beverage_cg==19100&&f.stage==CW_TDS);
-    bm2_ticks(&f,7,276000,59100,80.f,8);
+    // Settled result stays frozen on Waiting TDS (late drips / server handling ignored).
+    bm2_ticks(&f,7,228000,59500,80.f,5);
+    assert(f.beverage_cg==19000&&f.stage==CW_TDS);
+    // Explicit Back returns to Brew; re-lifting settles with updated water/beverage.
+    cw_back(&f);
     assert(f.stage==CW_BREW&&!f.result_valid);
-    bm2_ticks(&f,7,276000,59100,80.f,40);
-    bm2_ticks(&f,7,231000,59100,80.f,12);
-    assert(f.stage==CW_TDS&&f.result.water_cg==26000);
+    bm2_ticks(&f,7,276000,59100,80.f,35);
+    bm2_ticks(&f,7,231000,59100,80.f,15);
+    assert(f.stage==CW_TDS&&f.result.water_cg==26000&&f.beverage_cg==19100);
     // Scale can power off in Waiting TDS without interrupting RS measurement.
     cw_scale_link(&f,false,7);
     assert(f.stage==CW_TDS&&!f.interrupted);

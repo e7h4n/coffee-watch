@@ -101,19 +101,24 @@ static void lift(void) {
     assert(r.last==CW_DUO_LIFTED&&abs(r.d.end_water-20000)<=20&&r.d.end_out==10000);
     scenarios++;
 }
-// After the end: more water resumes, late drips count, lifting the server freezes it.
+// After the end: settled water and beverage stay frozen; explicit resume returns to brewing.
 static void after_end(void) {
     rig_t r;rig_init(&r,1);settle_ready(&r);int64_t t0=r.us;
     for(;;) {double t=(r.us-t0)/1e6;r.water=t<10?20*t:200;r.out=t<15?0:t<60?(t-15)*4:180;r.temp=t<1?22:90;if(t>=70)r.bump_total=-450;step(&r);if(r.last==CW_DUO_LIFTED||t>120)break;}
-    assert(r.last==CW_DUO_LIFTED&&r.d.end_out==18000);
-    r.out=180.4;for(int i=0;i<10;i++)step(&r);assert(r.d.end_out==18040&&r.d.phase==CW_DUO_ENDED); // a late drip
-    r.bump_total=0;r.water=210;r.last=CW_DUO_NONE;for(int i=0;i<10;i++)step(&r);assert(r.last==CW_DUO_RESUMED&&r.d.phase==CW_DUO_BREWING);
-    r.last=CW_DUO_NONE;
-    for(int i=0;i<300&&r.last!=CW_DUO_LIFTED;i++) {r.out=r.out<188?r.out+0.4:188;if(i>=100)r.bump_total=-450;step(&r);}
+    assert(r.last==CW_DUO_LIFTED&&r.d.end_water==20000&&r.d.end_out==18000);
+    // Late drips and lifting the server after end never alter settled result.
+    r.out=180.4;for(int i=0;i<10;i++)step(&r);assert(r.d.end_out==18000&&r.d.phase==CW_DUO_ENDED);
+    r.bump_cup=-600;r.bump_total=-600;for(int i=0;i<15;i++)step(&r);
+    assert(r.d.end_out==18000&&r.d.end_water==20000&&r.d.phase==CW_DUO_ENDED);
+    // Explicit Back/resume returns to brewing without immediately re-triggering.
+    r.bump_cup=0;r.bump_total=0;r.water=210;r.out=188;
+    cw_duo_resume_brew(&r.d);r.last=CW_DUO_NONE;
+    assert(r.d.phase==CW_DUO_BREWING);
+    for(int i=0;i<20;i++)step(&r);
+    assert(r.d.phase==CW_DUO_BREWING);
+    r.bump_total=-450;
+    for(int i=0;i<20&&r.last!=CW_DUO_LIFTED;i++)step(&r);
     assert(r.last==CW_DUO_LIFTED&&r.d.end_water==21000&&r.d.end_out==18800);
-    r.bump_cup=-600;r.bump_total=-600;for(int i=0;i<10;i++)step(&r); // server lifted to serve
-    r.bump_cup=-20;r.bump_total=-20;for(int i=0;i<10;i++)step(&r);   // back, 20 g poured off
-    assert(r.d.out_frozen&&r.d.end_out==18800&&r.d.phase==CW_DUO_ENDED);
     (void)t0;scenarios++;
 }
 // The cup scale moving for the whole 5 s before the trigger leaves it without a zero.
@@ -148,16 +153,67 @@ static void slow_drips(void) {
     assert(r.d.slow_drip_seq==before); // adding water suppresses slow-drip hints
     scenarios++;
 }
-static void server_not_dripper(void) {
+static void server_lift_brief_and_early(void) {
+    // 1. Brief server nudge (< 1.2 s) during brew must NOT end it.
     rig_t r;brewed(&r,1);
-    r.bump_total=-600;r.bump_cup=-600;for(int i=0;i<40;i++)step(&r);
+    r.bump_total=-600;r.bump_cup=-600;for(int i=0;i<8;i++)step(&r); // 0.8 s off scale
     assert(r.d.phase==CW_DUO_BREWING&&r.d.total==1);
     // Server returns cup-first; stale low total must not end the brew.
     cw_duo_weight(&r.d,0,r.us+100000,cg(r.base_cup+r.out));
     assert(cw_duo_step(&r.d,r.us+100000)==CW_DUO_NONE&&r.d.phase==CW_DUO_BREWING);
     r.bump_total=r.bump_cup=0;for(int i=0;i<30;i++)step(&r);
-    r.bump_total=-450;for(int i=0;i<20;i++)step(&r);
-    assert(r.d.phase==CW_DUO_ENDED&&r.last==CW_DUO_LIFTED);
+    assert(r.d.phase==CW_DUO_BREWING);
+    // 2. Lifting server before 15 g beverage (e.g. Switch valve still closed) must NOT end brew.
+    rig_t s;rig_init(&s,1);settle_ready(&s);
+    for(int i=0;i<120;i++) {s.water=i<80?i*2.5:200;s.out=0;s.temp=i<5?22:90;step(&s);}
+    assert(s.d.phase==CW_DUO_BREWING&&s.d.water_cg==20000&&s.d.out_cg==0);
+    s.bump_total=-400;s.bump_cup=-400;for(int i=0;i<25;i++)step(&s);
+    assert(s.d.phase==CW_DUO_BREWING);
+    scenarios++;
+}
+static void server_lift_switch_press_and_grab(void) {
+    // Switch brew: water settled at 200 g, cup settled at 180 g.
+    // User presses Switch lever (+90 g impulse on total + slight cup vibration),
+    // then grabs server (+2.0 g hand press held 0.2 s) and pulls it off scale.
+    rig_t r;brewed(&r,1);r.sparse_aux=false;
+    for(int i=0;i<20;i++)step(&r); // 2 s steady at water=200, out=180
+    // Press Switch lever down for 0.5 s (+90 g on total, +/-1.2 g vibration on cup).
+    int64_t switch_us=r.us+100000;
+    r.bump_total=90;r.bump_cup=1.2;step(&r);
+    r.bump_total=90;r.bump_cup=-0.5;step(&r);
+    r.bump_total=90;r.bump_cup=0;for(int i=0;i<3;i++)step(&r);
+    // Release Switch lever (total back to 200 g, not yet 1 s settled!).
+    r.bump_total=0;r.bump_cup=0;for(int i=0;i<2;i++)step(&r);
+    // Grab server (+2.0 g hand press held 0.2 s), then lift server off (-580 g on both).
+    int64_t grab_us=r.us+100000;
+    r.bump_total=2.0;r.bump_cup=2.0;step(&r);
+    r.bump_total=2.0;r.bump_cup=2.0;step(&r);
+    r.bump_total=-580;r.bump_cup=-580;
+    for(int i=0;i<20&&r.last!=CW_DUO_LIFTED;i++) {
+        // Simulate stray drips onto the empty scale pan while server is away.
+        r.bump_cup=-580+(i%3)*0.1;
+        step(&r);
+    }
+    assert(r.last==CW_DUO_LIFTED&&r.d.phase==CW_DUO_ENDED);
+    assert(r.d.end_water==20000); // Switch press +90 g never polluted water!
+    assert(r.d.end_out==18000);   // Hand grab +2.0 g and vibration stripped cleanly!
+    // End timestamp backdates to the start of the Switch-close / server-lift disturbance.
+    assert(r.d.end_us>=switch_us&&r.d.end_us<=grab_us+200000);
+    scenarios++;
+}
+static void server_lift_mid_drawdown_cut(void) {
+    // V60 cutting the drawdown tail: cup is still dripping smoothly at 0.5 g/s right up
+    // until the server is pulled cleanly off the scale (no grab spike -> 0 lookback loss).
+    rig_t r;brewed(&r,1);r.sparse_aux=false;
+    for(int i=0;i<20;i++) {r.out+=0.05;step(&r);} // smooth 0.5 g/s -> 181.0 g
+    int32_t expected_out=cg(r.out);
+    int64_t lift_us=r.us+100000;
+    r.bump_total=-580;r.bump_cup=-580;
+    for(int i=0;i<20&&r.last!=CW_DUO_LIFTED;i++)step(&r);
+    assert(r.last==CW_DUO_LIFTED&&r.d.phase==CW_DUO_ENDED);
+    assert(r.d.end_water==20000);
+    assert(abs(r.d.end_out-expected_out)<=10);
+    assert(r.d.end_us>=lift_us&&r.d.end_us<=lift_us+100000);
     scenarios++;
 }
 static void held_lift(void) {
@@ -260,7 +316,8 @@ int main(void) {
     switch_brew(1,false,false);switch_brew(0,false,false);switch_brew(1,true,false);
     switch_brew(1,false,true);switch_brew(0,false,true);
     v60_brew();swap_roles();lift();after_end();no_zero();no_water();
-    slow_drips();server_not_dripper();held_lift();stale_cup_lift();lift_threshold_jitter();
+    slow_drips();server_lift_brief_and_early();server_lift_switch_press_and_grab();
+    server_lift_mid_drawdown_cut();held_lift();stale_cup_lift();lift_threshold_jitter();
     synchronized_bm2_packets();probeless_flow_bandpass();
     printf("%d duo scenarios passed\n",scenarios);
     return 0;

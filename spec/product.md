@@ -29,9 +29,11 @@ AeroPress, and Hoop.
 3. While brewing, the watch shows added water (ml) largest, then Ratio, live
    bed-probe temperature, and Out flow (g/s), a dual-channel chart (water steps,
    beverage band, temperature curve, and Open marker for Switch/AeroPress), and
-   elapsed brew time. There is no Stop button: lifting the dripper ends the brew
-   and transitions straight to **Waiting TDS**. Back during brewing discards a
-   false start and re-arms Ready immediately.
+   elapsed brew time. There is no Stop button: lifting the dripper or lifting
+   the server (once ≥15 g beverage has drained) ends the brew, freezes the
+   settled water/beverage/time immediately, and transitions straight to
+   **Waiting TDS**. Back during brewing discards a false start and re-arms
+   Ready immediately.
 4. Connect DiFluid RS and accept a fresh normal measurement to produce the
    numerical report and Golden Cup chart.
 5. Result pages: Waiting TDS shows its summary and the brew curve; the report
